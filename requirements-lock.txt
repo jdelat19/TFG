@@ -112,3 +112,8 @@ scipy==1.10.1
 tomli==2.0.1
 pyopengl-accelerate==3.1.10
 sentencepiece==0.2.0
+
+# IA personalizada: SVM para reconocer a cada persona (face_id.py)
+scikit-learn==1.3.2
+joblib==1.4.2
+threadpoolctl==3.5.0

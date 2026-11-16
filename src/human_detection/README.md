@@ -13,7 +13,9 @@ Guía de instalación y uso: [README principal](../../README.md).
      /human_state ─────────────┬─────────────────────────────┘
           │                    │
    avatar_node.py      turtlebot_emotion_node.py ◄── /scan, /odom, bumper, /emotion_override
-   (ventana 3D)                │
+   (ventana 3D)                │  ▲
+          personal_ai_node.py ─┼──┘ /ai/action   (con decision:=ia; lee /human_state)
+                               │
                                ├──► /mobile_base/commands/velocity ──► TurtleBot2 / Gazebo
                                └──► /turtlebot_emotion/map ──► mental_map_node.py (ventana)
 ```
@@ -23,14 +25,18 @@ Guía de instalación y uso: [README principal](../../README.md).
 | `human_detector_node.py` | Cámara → gesto, emoción facial y manos en `/human_state` | `gesture_detector.py`, `gestures.py`, `facial_expression.py` |
 | `voice_node.py` | Micrófono (fragmentos de 4 s) → emoción en `/voice_emotion` | `emotions.py` (reglas), `config/emociones.json` |
 | `avatar_node.py` | Imagen o vídeo según la emoción, con las manos en 3D (OpenGL) | `emotions.py` (`media_path`) |
-| `turtlebot_emotion_node.py` | Emoción → comportamiento → velocidad del robot | `turtlebot_behaviors.py`, `scan_utils.py`, `emotions.py` |
+| `turtlebot_emotion_node.py` | Emoción → comportamiento de perro → velocidad del robot | `dog_behaviors.py`, `turtlebot_behaviors.py`, `scan_utils.py`, `emotions.py` |
+| `personal_ai_node.py` | IA personalizada: elige el comportamiento que más anima a cada persona (`decision:=ia`) | `personal_ai.py` (LinUCB), `face_id.py` |
+| `register_person.py` | Registra la cara de una persona (FaceNet + SVM), también `--list` y `--delete` | `face_id.py` |
+| `virtual_person_node.py` | Persona virtual con gustos ocultos en lugar de la cámara | `user_simulator.py` |
+| `ai_benchmark.py` | Compara LinUCB con la tabla fija y al azar con personas virtuales (gráfica) | `user_simulator.py` |
 | `mental_map_node.py` | Dibuja lo que el robot cree que hay alrededor | — |
 | `launch_menu.py` | Menú de terminal que lanza todo lo anterior | — |
 
 | Launch | Uso |
 |---|---|
 | `human_detection.launch` | Avatar: `mode:=1..4`, `use_voice:=true`, `microphone:=N` |
-| `turtlebot_emotion.launch` | TurtleBot: `gazebo:=true`, `world:=...`, `sim_sensor:=lidar\|camera`, `image_topic:=...`, `map:=true`, `use_camera:=false`, `use_voice:=true`, `debug_dir:=...`, `cmd_vel_topic:=...` |
+| `turtlebot_emotion.launch` | TurtleBot: `gazebo:=true`, `world:=...`, `sim_sensor:=lidar\|camera`, `image_topic:=...`, `map:=true`, `use_camera:=false`, `use_voice:=true`, `debug_dir:=...`, `cmd_vel_topic:=...`, `decision:=tabla\|ia`, `learn:=false`, `virtual_person:=true` |
 | `turtlebot_sim.launch` | Solo Gazebo con el TurtleBot2 (`urdf/turtlebot2.urdf.xacro`) |
 
 ## Detección
@@ -66,6 +72,31 @@ neutral) y el comportamiento actual tiene que llevar al menos 5 s; así no da ti
 Cada ciclo (10 Hz) limita la aceleración y anula el avance si hay algo a menos de 35 cm en el
 pasillo del robot. Sin `/odom` durante 0,5 s, se para.
 
+**Comportamientos de perro** (`dog_behaviors.py`, sobre las utilidades de `turtlebot_behaviors.py`):
+
+| Comportamiento | Emoción (tabla fija) | Qué hace |
+|---|---|---|
+| `greet` | feliz | Se acerca a 0,6 m (máx. 0,18 m/s) y mueve la cola: 8 giros de ±15° medidos con odometría |
+| `console` | triste | Se acerca a la mitad de velocidad hasta 0,5 m y se queda quieto |
+| `hide` | enojo, disgusto | Retrocede 35 cm mirando a la persona (`backoff`) y busca mesa (abajo) |
+| `beside` | miedo | Va a un punto a 0,6 m de la persona, a 70° de la línea persona-robot (fijado al empezar), y la mira |
+| `curious` | sorpresa | Ladea la cabeza (±20° con pausas) y se acerca a pasos de 15 cm con 1,2 s de pausa hasta 0,7 m |
+| `follow` | neutral | Mantiene ~1 m: se acerca o retrocede |
+| `play` | (IA) | Contoneo de ±30° tres veces, sin avanzar |
+| `sniff` | (IA) | Va a puntos a 0,4 m en la dirección más despejada, sin alejarse más de 1,5 m de la persona, y mueve el morro |
+| `idle` | (IA) | Sentado, girando para mirar a la persona |
+
+**IA personalizada** (`personal_ai.py`, `personal_ai_node.py`, con `decision:=ia`): bandido
+contextual **LinUCB**. Estado: las 7 probabilidades de emoción y un 1; acciones: los 9
+comportamientos; recompensa: valencia media de los últimos 5 s del episodio menos la del inicio.
+Un modelo por persona (identificada con `face_id.py`: FaceNet + SVM, con rechazo de desconocidos
+por coseno ≥ 0,55 a su media), guardado en `~/.tfg_ia/perfiles/`. Aprende con cualquier ánimo
+(con `~trigger` se puede limitar a ánimos bajos), explorando según el ánimo: `alpha` × (1 − v0)/2,
+con un mínimo del 15 % (`mood_alpha`). Así, con la persona contenta se queda con lo que funciona y
+solo cambia si su ánimo baja: corrige lo que molesta y mantiene lo que gusta. Arranque en frío: la acción de la tabla
+fija empieza con +0,3 de recompensa esperada. Episodios descartados si no se ve la cara el 60 %
+del tiempo o cambia la persona. `ai_benchmark.py` genera `docs/ia_aprendizaje.png`.
+
 **Persona**: al arrancar se supone delante, a 1 m. Después se sigue con el `/scan`, aceptando
 solo objetos con forma de persona (un cuerpo de 15-60 cm o dos piernas juntas).
 
@@ -95,11 +126,13 @@ siempre un roscore local para no mezclar la simulación con el robot real.
 
 | Topic | Tipo | Contenido |
 |---|---|---|
-| `/human_state` | String (JSON) | `gesture`, `emotion`, `confidence`, `left/right_hand_landmarks`, `voice_*` |
+| `/human_state` | String (JSON) | `gesture`, `emotion`, `confidence`, `probabilities` (7 emociones), `person`, `left/right_hand_landmarks`, `voice_*` |
 | `/voice_emotion` | String (JSON) | `text`, `voice_emotion`, `text_emotion`, `final_emotion` |
 | `/emotion_override` | String | Emoción forzada, `auto` o `parar` |
 | `/turtlebot_emotion/state` | String (JSON) | `emotion`, `behavior`, `phase` |
 | `/turtlebot_emotion/map` | String (JSON) | Mapa mental (solo si hay alguien suscrito) |
+| `/ai/action` | String | Comportamiento elegido por la IA (`decision:=ia`) |
+| `/ai/state` | String (JSON) | Persona, ánimo, fase, puntuación de cada acción y último episodio |
 
 ```bash
 rostopic pub -1 /emotion_override std_msgs/String "data: 'enojo'"   # forzar una emoción
@@ -109,8 +142,9 @@ rostopic echo /turtlebot_emotion/state                               # ver qué 
 ## Tests
 
 `../../.venv/bin/python -m pytest test/`: gestos con manos y cuerpos sintéticos, emociones y
-reglas de voz, detección de mesas y personas con un lidar simulado, comportamientos con un robot
-falso e integridad del paquete (launch, scripts, mundos).
+reglas de voz, detección de mesas y personas con un lidar simulado, comportamientos (también los de
+perro, con un simulador cinemático) con un robot falso, IA personalizada con personas virtuales,
+reconocimiento facial con vectores sintéticos e integridad del paquete (launch, scripts, mundos).
 
 ## Anexo: puntos del cuerpo (MediaPipe Pose)
 

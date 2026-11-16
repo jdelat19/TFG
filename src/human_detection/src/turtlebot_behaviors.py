@@ -1,6 +1,8 @@
 """Comportamientos del TurtleBot2: cómo se mueve con cada emoción.
 
-Este módulo es la mitad "motora" de turtlebot_emotion_node.py. La clase
+Este módulo es la mitad "motora" de turtlebot_emotion_node.py. Los
+comportamientos "de perro" (saludar, consolar, seguir...) están en
+dog_behaviors.py y se construyen con los de aquí. La clase
 TurtlebotBehaviors es un mixin: no funciona sola, sino como clase base de
 TurtlebotEmotionNode, que le da el estado (self.pose, self.scan, self.person,
 self.st, ...) y la llama una vez por ciclo de control (10 Hz) desde step().

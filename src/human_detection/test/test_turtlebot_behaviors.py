@@ -103,3 +103,4 @@ def test_table_geometry():
     (mx, my), (nx, ny), side, depth = FakeRobot.table_geometry((1, -0.4), (1, 0.4), (1.6, -0.4))
     assert (mx, my) == (1, 0) and (nx, ny) == pytest.approx((1, 0))
     assert side == pytest.approx(0.8) and depth == pytest.approx(0.6)
+

@@ -250,17 +250,19 @@ el **mapa mental**. La persona es el cilindro que tiene delante, a 1 m.
 - **Qué mide:** que cada emoción produce su comportamiento.
 - **Cómo:** mundo *Habitación con mesa*, sensor *Lidar 360º*. En el panel, mandar en orden: feliz,
   neutral, triste, miedo, sorpresa y parar, dejando unos 15 s entre cada una.
-- **Lo esperable:** feliz → se acerca hasta 0,6 m del centro de la persona y se para; neutral → se
-  queda mirándola; triste → se queda a 0,9 m (retrocede si está más cerca); miedo → retrocede hasta
-  1,5 m sin dejar de mirarla; sorpresa → una vuelta de 360° y se para; parar → se detiene al
-  instante. El mapa mental muestra la emoción, el comportamiento y la persona (magenta).
+- **Lo esperable** (como un perro): feliz → se acerca hasta 0,6 m del centro de la persona y mueve
+  la cola (giritos rápidos a los lados); neutral → la sigue a ~1 m (si está más cerca, se aparta);
+  triste → se acerca despacio hasta 0,5 m y se queda quieto; miedo → se coloca a un lado de la
+  persona y la mira; sorpresa → ladea la cabeza a un lado y al otro y se acerca a pasitos hasta
+  0,7 m; parar → se detiene al instante. El mapa mental muestra la emoción, el comportamiento y la persona (magenta).
 - **Grabar:** Gazebo, el mapa mental y el panel.
 
 ### E2. Esconderse con lidar
 
 - **Qué mide:** el comportamiento principal en el caso fácil.
 - **Cómo:** mismo mundo y sensor; mandar **enojo**. Cuando esté debajo, mandar feliz.
-- **Lo esperable:** en ~40 s: elige la mesa (rojo en el mapa), va al punto de entrada, se pone
+- **Lo esperable:** primero retrocede unos 35 cm mirando a la persona (*rabo entre las patas*); en
+  ~40 s: elige la mesa (rojo en el mapa), va al punto de entrada, se pone
   perpendicular, entra despacio y la terminal del log (o `rostopic echo /turtlebot_emotion/state`)
   llega a la fase `hidden` (*"Escondido: estoy entre las patas"*). Al mandar feliz, **primero sale
   marcha atrás** y luego se acerca a la persona.
@@ -334,9 +336,10 @@ el **mapa mental**. La persona es el cilindro que tiene delante, a 1 m.
   Mandar feliz, neutral, triste, miedo, sorpresa y parar. Medir con un metro la distancia final a la
   persona en feliz, triste y miedo.
 - **Lo esperable:** el menú comprueba que llegan `/scan` y `/odom` antes de lanzar. Las distancias
-  (desde el centro del robot) se acercan a 0,6, 0,9 y 1,5 m. La cámara solo ve 63° por delante: si
-  la persona se sale de ese ángulo, el robot usa su última posición conocida. La vuelta de sorpresa
-  se mide con la odometría, así que cierra bien (pocos grados de error).
+  (desde el centro del robot) se acercan a 0,6 (feliz, y luego mueve la cola), 0,5 (triste) y 0,6 m
+  a un lado de la persona (miedo). La cámara solo ve 63° por delante: si la persona se sale de ese
+  ángulo, el robot usa su última posición conocida. Los giros de la cola y de ladear la cabeza se
+  miden con la odometría, así que acaba mirando a la persona.
 - **Grabar:** el robot y la persona con el móvil, y el mapa mental.
 
 ### F3. Esconderse bajo una mesa real

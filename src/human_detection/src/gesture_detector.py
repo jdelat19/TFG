@@ -129,11 +129,14 @@ class GestureDetector:
         raw_gesture = detected_gestures[0] if detected_gestures else "Ninguno"
         self.current_gesture = self.temporal_smoothing(raw_gesture)
 
-        emotion_data = {"emotion": "Desactivado", "confidence": 0.0}
+        box = self.face_box(results.face_landmarks, image.shape[:2])
+        emotion_data = {"emotion": "Desactivado", "confidence": 0.0, "probabilities": {}}
         if self.enable_emotion_detection and self.emotion_detector:
-            box = self.face_box(results.face_landmarks, image.shape[:2])
             emotion, confidence = self.emotion_detector.detect_emotion(image, box)
-            emotion_data = {"emotion": emotion, "confidence": confidence}
+            # Probabilidades medias de las 7 emociones (las usa la IA personalizada)
+            probs = {e.lower(): round(float(p), 4)
+                     for e, p in self.emotion_detector.probabilities.items()} if box else {}
+            emotion_data = {"emotion": emotion, "confidence": confidence, "probabilities": probs}
 
         self.draw_landmarks(image, results)
         self.display_info(image, emotion_data)
@@ -142,6 +145,7 @@ class GestureDetector:
             "gesture": self.current_gesture,
             "raw_gesture": raw_gesture,
             **emotion_data,
+            "face_box": [int(v) for v in box] if box else None,
             "left_hand_landmarks": self.landmarks_to_list(results.left_hand_landmarks, image.shape[:2]),
             "right_hand_landmarks": self.landmarks_to_list(results.right_hand_landmarks, image.shape[:2]),
         }

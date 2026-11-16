@@ -7,14 +7,21 @@ Sistema en **ROS Noetic** que detecta en tiempo real los **gestos** y la **emoci
   de la persona dibujadas en 3D.
 - **TurtleBot2** (real o simulado en Gazebo): el robot reacciona a la emoción.
 
-| Emoción | El robot... |
+El robot se comporta como un **perro** (`dog_behaviors.py`):
+
+| Emoción | El robot, como un perro... |
 |---|---|
-| Feliz | se acerca a la persona (hasta 0,6 m) |
-| Triste | se acerca despacio y se queda a 0,9 m, acompañando |
-| Enojo / Disgusto | busca una mesa o silla donde quepa y **se esconde debajo** |
-| Miedo | retrocede hasta 1,5 m |
-| Sorpresa | da una vuelta sobre sí mismo |
-| Neutral | se queda quieto mirando a la persona |
+| Feliz | **saluda**: se acerca rápido y, al llegar, mueve la cola (giritos rápidos de ±15°) |
+| Triste | **consuela**: se acerca despacio hasta quedarse muy cerca (0,5 m) y se queda quieto |
+| Enojo / Disgusto | **rabo entre las patas**: retrocede un poco mirándote y **se esconde debajo** de una mesa o silla |
+| Miedo | **se pone a tu lado**, como un perro cuando su dueño se asusta |
+| Sorpresa | **curiosea**: ladea la cabeza a un lado y al otro y se acerca a olisquear a pasitos |
+| Neutral | **te sigue** a ~1 m (se acerca o se aparta) |
+
+Con la IA personalizada puede elegir además **jugar** (se contonea), **husmear** (da vueltas por
+la zona sin alejarse) o **sentarse** (quieto mirándote).
+
+De dónde sale cada reacción y qué estudios la respaldan: [docs/perro_referencias.md](docs/perro_referencias.md).
 
 **Cómo lo hace:** MediaPipe Holistic saca los puntos del cuerpo, la cara y las manos; los gestos
 salen de reglas geométricas sobre esos puntos y la emoción facial de HSEmotion (red entrenada con
@@ -64,12 +71,49 @@ rosrun human_detection launch_menu.py
 | TurtleBot → Simulación con emociones a elegir | Gazebo + un panel para mandar emociones a mano |
 | TurtleBot → Robot real | El TurtleBot2 reacciona a la cara que ve su cámara |
 | TurtleBot → Robot real con emociones a elegir | El TurtleBot2 obedece a un panel (incluye **parar**) |
+| **IA personalizada** → Registrar persona | Toma 30 fotos de tu cara para que el robot te reconozca |
+| IA personalizada → Simulación con IA y persona virtual | Gazebo + una persona virtual con gustos ocultos: se ve aprender sin cámara |
+| IA personalizada → Simulación con IA y cámara | Gazebo + tu webcam: el robot aprende qué te anima a ti |
+| IA personalizada → Robot real con IA | Igual con el TurtleBot2 real |
+| IA personalizada → Ver lo que ha aprendido | Para cada emoción, cuánto espera que te ayude cada acción |
+| IA personalizada → Borrar persona | Borra su cara y todo lo aprendido de ella |
 
 En la simulación el menú pregunta el mundo (habitación con mesa, pasillo, varias mesas o habitación
 vacía) y el sensor (lidar 360° o cámara de profundidad como el robot real). Con el TurtleBot se abre
 además el **mapa mental**: lo que el robot cree que hay a su alrededor visto desde arriba.
 
 Para cerrar: `Esc` en las ventanas de cámara y mapa, `Ctrl+C` en la terminal o **Salir** en el panel.
+
+### IA personalizada
+
+Con la tabla fija cada emoción tiene siempre la misma reacción. Con la IA el robot **aprende qué
+acción mejora el ánimo de cada persona**: lo que anima a una no tiene por qué animar a otra.
+
+1. **¿Quién es?** FaceNet convierte la cara en un vector de 512 números y una **SVM** (máquina de
+   vectores de soporte) decide de quién es; si no se parece a nadie registrado es "invitado".
+2. **¿Cómo está?** Las probabilidades de las 7 emociones se resumen en un **ánimo** de -1 a +1
+   (feliz +1, neutral 0, triste -0,8, enojo -0,9...).
+3. **¿Qué hace?** Elige uno de los 9 comportamientos de perro (saludar, consolar, esconderse,
+   ponerse al lado, curiosear, seguir, jugar, husmear o sentarse) con **LinUCB**, un algoritmo de
+   aprendizaje por refuerzo (bandido contextual) con un modelo lineal por acción y por persona:
+   **el perro aprende qué le gusta a su dueño**.
+4. **¿Ha funcionado?** Al terminar la acción mide cuánto ha cambiado su ánimo: esa es la
+   recompensa con la que aprende. Lo aprendido se guarda en `~/.tfg_ia/` y se recuerda de un día
+   para otro.
+
+Aprende **con cualquier ánimo**: si estás mal, busca lo que te anima; si estás contento, **corrige
+lo que te molesta y mantiene lo que te gusta**. Para no molestar a propósito, explora más cuanto
+peor estás: con ánimo bajo prueba cosas nuevas; con ánimo alto apenas explora y se queda con lo que
+funciona, salvo que tu ánimo baje.
+
+Al principio se comporta como la tabla fija y se va separando según aprende. Con personas virtuales
+(`ai_benchmark.py`, 100 episodios cada una, a veces mal y a veces contentas): elige la mejor acción
+el 60 % de las veces frente al 10 % de la tabla fija, y estando contenta hace algo que le molesta
+el 2 % de las veces frente al 20 %. A quien le molesta que le salude deja de saludarle (0 %):
+
+![Aprendizaje de la IA](docs/ia_aprendizaje.png)
+
+Las caras se guardan solo en este PC como vectores (no como fotos) y se borran desde el menú.
 
 ### Robot real
 
@@ -117,10 +161,11 @@ TFG/
 ├── PRUEBAS_FUNCIONALES.md     Batería de 30 pruebas para verificar y grabar el sistema
 ├── requirements*.txt          Dependencias de Python (lock = versiones exactas)
 ├── docs/capturas/             Capturas de gestos y emociones detectados
+├── docs/ia_aprendizaje.png    Curvas de aprendizaje de la IA personalizada
 └── src/human_detection/       Paquete ROS (ver su README para el detalle técnico)
     ├── launch/                Avatar, TurtleBot y simulación en Gazebo
-    ├── scripts/               Nodos: detección, voz, avatar, TurtleBot, mapa mental y menú
-    ├── src/                   Lógica: gestos, emociones, procesado del lidar y comportamientos
+    ├── scripts/               Nodos: detección, voz, avatar, TurtleBot, mapa mental, IA y menú
+    ├── src/                   Lógica: gestos, emociones, lidar, comportamientos e IA personalizada
     ├── config/                Frases clave de cada emoción para la voz
     ├── media/                 Imágenes y vídeos del avatar
     ├── urdf/, worlds/         Robot y mundos de la simulación

@@ -4,6 +4,8 @@
 
       Robot real:  roslaunch human_detection turtlebot_emotion.launch image_topic:=/camera/rgb/image_raw/compressed map:=true
       Simulación:  roslaunch human_detection turtlebot_emotion.launch gazebo:=true world:=emotion_room map:=true
+      Con IA:      ... decision:=ia   (aprende qué acción mejora el ánimo de cada persona)
+      Sin cámara:  ... decision:=ia use_camera:=false virtual_person:=true
     -->
     <arg name="use_camera" default="true" />
     <!-- Topic de la cámara del robot (vacío = webcam del PC), p. ej. /camera/rgb/image_raw -->
@@ -24,6 +26,14 @@
     <!-- Sensor y odometría de la simulación (ver turtlebot_sim.launch) -->
     <arg name="sim_sensor" default="lidar" />
     <arg name="sim_odom" default="world" />
+    <!-- "tabla": cada emoción tiene su comportamiento; "ia": lo elige personal_ai_node.py -->
+    <arg name="decision" default="tabla" />
+    <!-- Con la IA: false usa lo aprendido sin seguir probando ni guardar -->
+    <arg name="learn" default="true" />
+    <!-- Persona virtual con gustos ocultos en lugar de la cámara (para probar la IA) -->
+    <arg name="virtual_person" default="false" />
+    <!-- Qué persona virtual (sus gustos ocultos dependen de la semilla) -->
+    <arg name="virtual_seed" default="1" />
     <!-- Velocidad del Kobuki (con cmd_vel_mux: /cmd_vel_mux/input/navi) -->
     <arg name="cmd_vel_topic" default="/mobile_base/commands/velocity" />
 
@@ -51,6 +61,7 @@
 
     <node pkg="human_detection" type="turtlebot_emotion_node.py" name="turtlebot_emotion_node" output="screen">
         <param name="cmd_vel_topic" value="$(arg cmd_vel_topic)" />
+        <param name="decision" value="$(arg decision)" />
         <param name="debug_dir" value="$(arg debug_dir)" />
         <param name="max_linear" value="0.18" />
         <param name="approach_distance" value="0.6" />
@@ -61,6 +72,16 @@
         <param name="emotion_hold" value="3.0" />
         <param name="min_behavior_time" value="5.0" />
         <param name="neutral_hold" value="8.0" />
+    </node>
+
+    <node if="$(eval decision == 'ia')" pkg="human_detection" type="personal_ai_node.py"
+          name="personal_ai" output="screen">
+        <param name="learn" value="$(arg learn)" />
+    </node>
+
+    <node if="$(arg virtual_person)" pkg="human_detection" type="virtual_person_node.py"
+          name="virtual_person" output="screen">
+        <param name="seed" value="$(arg virtual_seed)" />
     </node>
 
     <node if="$(arg map)" pkg="human_detection" type="mental_map_node.py" name="mental_map" output="screen" />

@@ -10,6 +10,7 @@ Entradas:
   /voice_emotion    (String JSON)  emoción por voz publicada por voice_node.py
   /emotion_override (String)       fuerza una emoción para pruebas ("auto" la desactiva,
                                    "parar" detiene el robot hasta recibir otra)
+  /ai/action        (String)       acción elegida por personal_ai_node.py (~decision:=ia)
   /scan             (LaserScan)    lidar 360º o cámara de profundidad (depthimage_to_laserscan)
   /odom             (Odometry)
   /mobile_base/events/bumper (kobuki_msgs/BumperEvent, opcional)
@@ -21,9 +22,12 @@ Salidas:
 
 Ciclo de control (step, a ~rate Hz):
   1. Emoción: override > voz reciente y no neutral > cara (fused_emotion).
-  2. Una emoción nueva solo cambia el comportamiento si se mantiene
+  2. Con ~decision:=tabla (por defecto) cada emoción tiene un comportamiento
+     fijo (BEHAVIORS). Una emoción nueva solo lo cambia si se mantiene
      emotion_hold s (neutral_hold para neutral) y el actual lleva al menos
      min_behavior_time s (update_emotion). Así no da tirones.
+     Con ~decision:=ia el comportamiento lo elige la IA personalizada
+     (/ai/action), que ya lleva sus propios tiempos; el override manda igual.
   3. Se calcula el Twist del comportamiento, se limita la aceleración (ramp)
      y se anula el avance si hay un obstáculo delante (safety_filter).
   4. Si /odom deja de llegar más de odom_timeout s, el robot se para.
@@ -61,10 +65,21 @@ except ImportError:
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "src"))
 import scan_utils as su
 from emotions import BEHAVIORS, normalize_emotion
-from turtlebot_behaviors import TurtlebotBehaviors, make_twist
+from dog_behaviors import DogBehaviors
+from turtlebot_behaviors import make_twist
 
 
-class TurtlebotEmotionNode(TurtlebotBehaviors):
+class TurtlebotEmotionNode(DogBehaviors):
+    # Comportamiento -> método que calcula su Twist (ver dog_behaviors.py). Los
+    # cuatro últimos son los de antes del perro, por si se piden con ~behaviors
+    BEHAVIOR_METHODS = {
+        "greet": "behave_greet", "console": "behave_console", "hide": "behave_hide",
+        "beside": "behave_beside", "curious": "behave_curious", "follow": "behave_follow",
+        "play": "behave_play", "sniff": "behave_sniff", "idle": "behave_idle",
+        "approach": "behave_approach_person", "comfort": "behave_comfort",
+        "retreat": "behave_retreat", "spin": "behave_spin",
+    }
+
     def __init__(self):
         rospy.init_node("turtlebot_emotion_node")
 
@@ -97,6 +112,9 @@ class TurtlebotEmotionNode(TurtlebotBehaviors):
         # [x, y, yaw] del sensor en la base; si no se da, se lee del TF
         self.sensor_param = rospy.get_param("~sensor_offset", None)
         self.behaviors = dict(BEHAVIORS, **rospy.get_param("~behaviors", {}))
+        # "tabla": emoción -> comportamiento fijo; "ia": lo elige personal_ai_node.py
+        self.decision = rospy.get_param("~decision", "tabla")
+        self.ai_action, self.ai_time = None, -1e9
         # Giros y distancias se miden con /odom (encoders del Kobuki y rumbo de su
         # giroscopio), no por tiempo: con tiempo el robot real gira ~60% de lo pedido
         # por la aceleración de la base y el patinaje. Si la odometría tiene más de
@@ -104,6 +122,7 @@ class TurtlebotEmotionNode(TurtlebotBehaviors):
         self.odom_timeout = rospy.get_param("~odom_timeout", 0.5)
 
         self.init_behavior_params()
+        self.init_dog_params()
 
         self.pose = None      # (x, y, yaw) en odom
         self.odom_time = -1e9  # rospy.get_time() del último /odom recibido
@@ -150,6 +169,9 @@ class TurtlebotEmotionNode(TurtlebotBehaviors):
         rospy.Subscriber("/human_state", String, self.human_callback, queue_size=1)
         rospy.Subscriber("/voice_emotion", String, self.voice_callback, queue_size=1)
         rospy.Subscriber("/emotion_override", String, self.override_callback, queue_size=1)
+        if self.decision == "ia":
+            rospy.Subscriber("/ai/action", String, self.ai_callback, queue_size=1)
+            rospy.loginfo("Decisión: IA personalizada (/ai/action)")
         rospy.Subscriber(rospy.get_param("~scan_topic", "/scan"), LaserScan,
                          self.scan_callback, queue_size=1)
         rospy.Subscriber(rospy.get_param("~odom_topic", "/odom"), Odometry,
@@ -194,6 +216,10 @@ class TurtlebotEmotionNode(TurtlebotBehaviors):
         self.stopped = False
         self.override = None if label == "auto" else normalize_emotion(label)
         rospy.loginfo(f"Override de emoción: {self.override or 'desactivado'}")
+
+    def ai_callback(self, msg):
+        if msg.data in self.BEHAVIOR_METHODS:
+            self.ai_action, self.ai_time = msg.data, rospy.get_time()
 
     def bumper_callback(self, msg):
         if msg.state == BumperEvent.PRESSED:
@@ -295,6 +321,14 @@ class TurtlebotEmotionNode(TurtlebotBehaviors):
 
     def update_emotion(self, now):
         emotion = self.fused_emotion(now)
+        if self.decision == "ia" and not self.override:
+            if emotion is not None:
+                self.active_emotion = emotion
+            # La IA publica a 2 Hz: si deja de hacerlo, se mantiene lo que había
+            if now - self.ai_time < 2.0 and self.ai_action != self.behavior:
+                rospy.loginfo(f"IA: {self.ai_action}")
+                self.switch_behavior(self.ai_action, now)
+            return
         if emotion is None:
             return
         if emotion != self.candidate:
@@ -313,6 +347,9 @@ class TurtlebotEmotionNode(TurtlebotBehaviors):
         new_behavior = self.behaviors.get(emotion, "idle")
         rospy.loginfo(f"Emoción: {emotion} -> comportamiento: {new_behavior}")
         self.active_emotion = emotion
+        self.switch_behavior(new_behavior, now)
+
+    def switch_behavior(self, new_behavior, now=None):
         self.behavior_since = rospy.get_time() if now is None else now
         if new_behavior == self.behavior:
             return
@@ -325,6 +362,12 @@ class TurtlebotEmotionNode(TurtlebotBehaviors):
         self.behavior = new_behavior
         self.st = {}
         self.sweep = None
+    def behave_approach_person(self):
+        return self.behave_approach(self.approach_distance, self.max_v)
+
+    def behave_comfort(self):
+        return self.behave_approach(self.comfort_distance, 0.5 * self.max_v, keep_distance=True)
+
     # ------------------------------------------------------------------
     def step(self):
         now = rospy.get_time()
@@ -339,18 +382,8 @@ class TurtlebotEmotionNode(TurtlebotBehaviors):
 
         if self.exit_from is not None:
             cmd = self.behave_exit()
-        elif self.behavior == "approach":
-            cmd = self.behave_approach(self.approach_distance, self.max_v)
-        elif self.behavior == "comfort":
-            cmd = self.behave_approach(self.comfort_distance, 0.5 * self.max_v, keep_distance=True)
-        elif self.behavior == "retreat":
-            cmd = self.behave_retreat()
-        elif self.behavior == "spin":
-            cmd = self.behave_spin()
-        elif self.behavior == "hide":
-            cmd = self.behave_hide()
         else:
-            cmd = self.behave_idle()
+            cmd = getattr(self, self.BEHAVIOR_METHODS.get(self.behavior, "behave_idle"))()
 
         self.bump_pending = False
         cmd = self.safety_filter(self.ramp(cmd))

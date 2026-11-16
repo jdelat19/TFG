@@ -12,6 +12,8 @@ Cada opción acaba llamando a roslaunch con los argumentos adecuados:
                                      en /emotion_override
   Robot real                         turtlebot_emotion.launch con la cámara del robot
   Robot real con emociones a elegir  igual, con el panel (el robot obedece al panel)
+  IA personalizada                   igual que las de arriba con decision:=ia, más
+                                     registrar personas y ver lo aprendido
 
 Las simulaciones siempre usan un roscore local (local_env) para no mover el
 robot real por error si ROS_MASTER_URI apunta a él.
@@ -262,15 +264,15 @@ def choose_world():
     return [f"world:={world}", f"sim_sensor:={sensor}", f"sim_odom:={odom}"]
 
 
-def run_turtlebot_sim_camera():
+def run_turtlebot_sim_camera(*extra):
     world = choose_world()
     if world == CANCEL or ros_already_running():
         return
     roslaunch("turtlebot_emotion.launch", "gazebo:=true", "use_camera:=true", "map:=true", *world,
-              env=local_env())
+              *extra, env=local_env())
 
 
-def run_turtlebot_real():
+def run_turtlebot_real(*extra):
     master = os.environ.get("ROS_MASTER_URI", "")
     lines = [f"  ROS_MASTER_URI = {cyan(master or '(sin definir)')}"]
     if not master or "localhost" in master:
@@ -285,17 +287,17 @@ def run_turtlebot_real():
     ], selected=False, footer="\n".join(lines))
     if confirm:
         roslaunch("turtlebot_emotion.launch", "use_camera:=true", "map:=true",
-                  f"image_topic:={robot_image_topic(master)}")
+                  f"image_topic:={robot_image_topic(master)}", *extra)
 
 
 EMOTIONS = [
     ("parar", "se para del todo (hasta mandar otra emoción)"),
-    ("feliz", "se acerca"),
-    ("triste", "se acerca despacio"),
-    ("enojo", "se esconde bajo la mesa"),
-    ("miedo", "retrocede"),
-    ("sorpresa", "da una vuelta"),
-    ("neutral", "se queda quieto"),
+    ("feliz", "saluda: viene y mueve la cola"),
+    ("triste", "consuela: se acerca despacio y se queda cerca"),
+    ("enojo", "rabo entre las patas: retrocede y se esconde"),
+    ("miedo", "se pone a tu lado"),
+    ("sorpresa", "curiosea: ladea la cabeza y olisquea"),
+    ("neutral", "te sigue a ~1 m"),
 ]
 
 
@@ -506,6 +508,94 @@ def emotion_panel(sender, proc, start_camera, camera_proc, title, subtitle, log_
 
 
 # ---------------------------------------------------------------------------
+# IA personalizada
+# ---------------------------------------------------------------------------
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "src"))
+AI = ["decision:=ia"]
+
+
+def run_ai_sim_virtual():
+    world = choose_world()
+    if world == CANCEL or ros_already_running():
+        return
+    roslaunch("turtlebot_emotion.launch", "gazebo:=true", "use_camera:=false",
+              "virtual_person:=true", "map:=true", *AI, *world, env=local_env())
+
+
+def register_person():
+    from face_id import FaceRecognizer
+    clear()
+    header("Registrar persona", "Se toman 30 fotos de la cara con la webcam")
+    people = FaceRecognizer().people
+    print(dim(f"\n  Registradas: {', '.join(people) if people else 'nadie'}"))
+    print(dim("  Los vectores de la cara se guardan solo en este PC (~/.tfg_ia)."))
+    try:
+        name = input("\n  Nombre (Enter para volver): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return
+    if not name:
+        return
+    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "register_person.py")
+    result = subprocess.run([sys.executable, script, name])
+    pause(green("\n  Registro terminado") if result.returncode == 0 else yellow("\n  No se ha registrado"))
+
+
+def choose_profile(title):
+    from face_id import FaceRecognizer
+    from personal_ai import list_profiles
+    names = sorted(set(list_profiles()) | set(FaceRecognizer().people))
+    if not names:
+        pause(yellow("\n  Todavía no hay nadie registrado ni ningún perfil aprendido"))
+        return None
+    return choose(title, "¿De quién?", [option(n, value=n) for n in names])
+
+
+def show_learned():
+    from emotions import BEHAVIORS
+    from personal_ai import ACTION_NAMES, Profile
+    from user_simulator import NEGATIVE
+    name = choose_profile("Lo que ha aprendido")
+    if name is None:
+        return
+    profile = Profile.load(name)
+    table, tried = profile.learned_table()
+    clear()
+    header(f"Lo que ha aprendido de {name}", f"{len(profile.history)} episodios")
+    actions = profile.model.actions
+    print("\n  " + bold(f"{'':10s}") + "".join(f"{ACTION_NAMES[a][:10]:>11s}" for a in actions))
+    for e in NEGATIVE + ("sorpresa", "neutral"):
+        row = table[e]
+        best = max(row, key=row.get)
+        cells = []
+        for a in actions:
+            text = f"{row[a]:+.2f}" + (f"({tried.get((e, a), 0)})" if tried.get((e, a)) else "   ")
+            cells.append(green(f"{text:>11s}") if a == best else f"{text:>11s}")
+        print(f"  {e:10s}" + "".join(cells))
+    print(dim("\n  Mejora del ánimo que espera de cada acción (entre paréntesis, veces probada)."))
+    print(dim("  En verde, la que elegiría. Sin experiencia sigue la tabla fija:"))
+    print(dim("  " + ", ".join(f"{e} → {ACTION_NAMES[BEHAVIORS[e]]}" for e in NEGATIVE)))
+    for ep in profile.history[-5:]:
+        print(f"    {ep['emotion']:9s} + {ACTION_NAMES[ep['action']]:15s} "
+              f"ánimo {ep['v0']:+.2f} → {ep['v1']:+.2f}  ({ep['reward']:+.2f})")
+    pause("")
+
+
+def delete_person():
+    from face_id import FaceRecognizer
+    from personal_ai import Profile
+    name = choose_profile("Borrar persona")
+    if name is None:
+        return
+    sure = choose(f"¿Borrar a {name}?", "Su cara y todo lo aprendido de ella", [
+        option("No, volver", value=False), option("Sí, borrar", value=True)])
+    if sure:
+        FaceRecognizer().delete(name)
+        if os.path.isfile(Profile.path(name)):
+            os.remove(Profile.path(name))
+        pause(green(f"\n  Borrado {name}"))
+
+
+# ---------------------------------------------------------------------------
 # Menú principal
 # ---------------------------------------------------------------------------
 MENU = [
@@ -519,6 +609,14 @@ MENU = [
     option("Simulación con emociones a elegir", value=run_turtlebot_sim_manual),
     option("Robot real", value=run_turtlebot_real),
     option("Robot real con emociones a elegir", value=run_turtlebot_real_manual),
+    section("IA personalizada"),
+    option("Registrar persona", "foto de la cara para reconocerla", register_person),
+    option("Simulación con IA y persona virtual", "ver cómo aprende, sin cámara",
+           run_ai_sim_virtual),
+    option("Simulación con IA y cámara", "aprende contigo", lambda: run_turtlebot_sim_camera(*AI)),
+    option("Robot real con IA", value=lambda: run_turtlebot_real(*AI)),
+    option("Ver lo que ha aprendido", value=show_learned),
+    option("Borrar persona", "su cara y lo aprendido", delete_person),
     section(""),
     option("Salir", value=None),
 ]

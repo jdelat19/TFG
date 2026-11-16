@@ -84,7 +84,7 @@ step "Instalando los paquetes de Python con las versiones exactas (unos 3 GB)"
 
 # --- 3. Modelos de IA -------------------------------------------------------------------------------
 if $DOWNLOAD_MODELS; then
-    step "Descargando los modelos de IA (HSEmotion, Whisper, RoBERTa, wav2vec 2.0; ~1 GB)"
+    step "Descargando los modelos de IA (HSEmotion, Whisper, RoBERTa, wav2vec 2.0, FaceNet; ~1,1 GB)"
     # Si falla (sin internet, por ejemplo) no pasa nada: se descargan al usarlos
     "$PY" - "$ROOT" <<'EOF' || warn "no se pudieron descargar todos los modelos; se descargarán al usarlos"
 import os, sys, urllib.request
@@ -100,6 +100,8 @@ from transformers import pipeline, Wav2Vec2FeatureExtractor, Wav2Vec2ForSequence
 pipeline("text-classification", model="cardiffnlp/twitter-roberta-base-emotion"); print("RoBERTa")
 Wav2Vec2FeatureExtractor.from_pretrained("superb/wav2vec2-base-superb-er")
 Wav2Vec2ForSequenceClassification.from_pretrained("superb/wav2vec2-base-superb-er"); print("wav2vec 2.0")
+from facenet_pytorch import InceptionResnetV1
+InceptionResnetV1(pretrained="vggface2"); print("FaceNet (VGGFace2)")
 EOF
 fi
 
@@ -147,7 +149,7 @@ fi
 # --- 6. Comprobación ----------------------------------------------------------------------------------
 step "Comprobando que todo carga"
 "$PY" - <<'EOF'
-import cv2, mediapipe, numpy, onnxruntime, torch, transformers, whisper, sounddevice, glfw, rospy
+import cv2, mediapipe, numpy, onnxruntime, torch, transformers, whisper, sounddevice, glfw, rospy, sklearn, facenet_pytorch
 print("cv2", cv2.__version__, "| mediapipe", mediapipe.__version__, "| numpy", numpy.__version__,
       "| torch", torch.__version__)
 EOF

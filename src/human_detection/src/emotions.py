@@ -20,15 +20,15 @@ import re
 # ---------------------------------------------------------------------------
 # 1. Emociones y comportamiento del TurtleBot
 # ---------------------------------------------------------------------------
-# Emoción -> comportamiento (ver turtlebot_behaviors.py)
+# Emoción -> comportamiento, como reaccionaría un perro (ver dog_behaviors.py)
 BEHAVIORS = {
-    "feliz": "approach",     # se acerca a la persona
-    "triste": "comfort",     # se acerca despacio y se queda a más distancia
-    "enojo": "hide",         # se esconde debajo de una mesa
+    "feliz": "greet",        # saluda: viene rápido y mueve la cola
+    "triste": "console",     # consuela: se acerca despacio y se queda muy cerca
+    "enojo": "hide",         # rabo entre las patas: retrocede y se esconde bajo una mesa
     "disgusto": "hide",
-    "miedo": "retreat",      # retrocede
-    "sorpresa": "spin",      # da una vuelta sobre sí mismo
-    "neutral": "idle",       # se queda quieto mirando a la persona
+    "miedo": "beside",       # se pone a tu lado
+    "sorpresa": "curious",   # ladea la cabeza y se acerca a olisquear
+    "neutral": "follow",     # te sigue a ~1 m
 }
 EMOTIONS = tuple(BEHAVIORS)
 

@@ -66,7 +66,8 @@ def test_normalize_emotion():
 
 
 def test_every_emotion_has_a_behavior():
-    assert set(emotions.BEHAVIORS.values()) == {"approach", "comfort", "hide", "retreat", "spin", "idle"}
+    assert set(emotions.BEHAVIORS.values()) == {"greet", "console", "hide", "beside", "curious",
+                                                 "follow"}
     assert emotions.BEHAVIORS["enojo"] == emotions.BEHAVIORS["disgusto"] == "hide"
 
 

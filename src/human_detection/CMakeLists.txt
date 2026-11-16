@@ -28,6 +28,10 @@ catkin_install_python(PROGRAMS
   scripts/turtlebot_emotion_node.py
   scripts/mental_map_node.py
   scripts/launch_menu.py
+  scripts/personal_ai_node.py
+  scripts/register_person.py
+  scripts/virtual_person_node.py
+  scripts/ai_benchmark.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 

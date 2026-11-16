@@ -8,9 +8,12 @@ cierra).
 
 Publica:
   /human_state (std_msgs/String, JSON)
-     {"gesture", "raw_gesture", "emotion", "confidence",
-      "left_hand_landmarks", "right_hand_landmarks",
+     {"gesture", "raw_gesture", "emotion", "confidence", "probabilities",
+      "person", "left_hand_landmarks", "right_hand_landmarks",
       "voice_emotion", "voice_final_emotion", "text"}
+     "probabilities" son las de las 7 emociones ({} si no hay cara) y
+     "person" quién es (face_id.py): un nombre registrado, "desconocido", o
+     null si no hay cara o nadie registrado.
      Los campos de voz son los últimos recibidos de /voice_emotion, para que
      el avatar tenga todo en un solo mensaje.
 
@@ -23,10 +26,13 @@ Parámetros:
   ~image_topic      "" = webcam del PC; si termina en /compressed se lee JPEG
   ~flip             espejo horizontal (por defecto sí con la webcam)
   ~emotion_backend  "hsemotion" (por defecto) o "fer"
+  ~face_id          reconocer a la persona (por defecto sí, si hay alguien registrado)
+  ~face_id_period   segundos entre reconocimientos (0.5)
 """
 import json
 import os
 import sys
+from collections import Counter, deque
 
 import cv2
 import numpy as np
@@ -36,6 +42,7 @@ from std_msgs.msg import String
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "src"))
 from gesture_detector import GestureDetector
+from face_id import UNKNOWN, FaceEmbedder, FaceRecognizer, crop
 
 
 class HumanDetectorNode:
@@ -71,6 +78,20 @@ class HumanDetectorNode:
             rospy.loginfo("Usando la cámara del topic %s", self.image_topic)
         else:
             self.cap = cv2.VideoCapture(0)
+        self.recognizer, self.embedder = None, None
+        if rospy.get_param("~face_id", True):
+            self.recognizer = FaceRecognizer()
+            if self.recognizer.people:
+                self.embedder = FaceEmbedder()
+                rospy.loginfo("Personas registradas: %s", ", ".join(self.recognizer.people))
+            else:
+                rospy.loginfo("Nadie registrado: no se reconoce a las personas "
+                              "(menú > IA personalizada > Registrar persona)")
+        self.face_id_period = rospy.get_param("~face_id_period", 0.5)
+        self.face_id_time = -1e9
+        self.ids = deque(maxlen=5)   # últimas identificaciones, para votar
+        self.person = None
+
         rospy.Subscriber("/voice_emotion", String, self.voice_callback)
         self.last_voice = {
             "voice_emotion": "neutral",
@@ -113,6 +134,25 @@ class HumanDetectorNode:
         except Exception:
             pass
 
+    def update_person(self, raw_frame, box):
+        """Reconoce a la persona cada face_id_period s y vota entre las 5 últimas."""
+        if self.embedder is None:
+            return
+        if box is None:
+            self.ids.clear()
+            self.person = None
+            return
+        now = rospy.get_time()
+        if now - self.face_id_time < self.face_id_period:
+            return
+        self.face_id_time = now
+        name, _ = self.recognizer.identify(self.embedder.embed(crop(raw_frame, box)))
+        if name is not None:
+            self.ids.append(name)
+        if self.ids:
+            name, votes = Counter(self.ids).most_common(1)[0]
+            self.person = name if votes * 2 > len(self.ids) else UNKNOWN
+
     def run(self):
         # 10 Hz: MediaPipe + HSEmotion tardan ~60-90 ms por fotograma en CPU
         rate = rospy.Rate(10)
@@ -126,13 +166,21 @@ class HumanDetectorNode:
 
             if self.flip:
                 frame = cv2.flip(frame, 1)
+            # process_frame dibuja encima: el reconocimiento usa una copia limpia
+            raw = frame.copy() if self.embedder is not None else None
             processed_frame, data = self.detector.process_frame(frame)
+            self.update_person(raw, data.get("face_box"))
+            if self.person:
+                cv2.putText(processed_frame, f"Persona: {self.person}", (10, 170),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 200, 0), 2)
 
             payload = {
                 "gesture": data.get("gesture", "Ninguno"),
                 "raw_gesture": data.get("raw_gesture", "Ninguno"),
                 "emotion": data.get("emotion", "Neutral"),
                 "confidence": data.get("confidence", 0.0),
+                "probabilities": data.get("probabilities", {}),
+                "person": self.person,
                 "left_hand_landmarks": data.get("left_hand_landmarks", []),
                 "right_hand_landmarks": data.get("right_hand_landmarks", []),
                 "voice_emotion": self.last_voice.get("voice_emotion", "neutral"),
