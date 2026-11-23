@@ -32,6 +32,7 @@ catkin_install_python(PROGRAMS
   scripts/register_person.py
   scripts/virtual_person_node.py
   scripts/ai_benchmark.py
+  scripts/robot_webcam.py
   DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION}
 )
 

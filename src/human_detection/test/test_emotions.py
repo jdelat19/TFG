@@ -110,3 +110,10 @@ def test_neutral_or_unsure_text_uses_the_tone():
 
 def test_clean_text():
     assert emotions.clean_text("  Hola   QUÉ  tal \n") == "hola qué tal"
+
+
+def test_robot_emotion():
+    from emotions import robot_emotion
+    assert robot_emotion("hide") == "asustado"
+    assert robot_emotion("greet") == "contento"
+    assert robot_emotion(None) is None

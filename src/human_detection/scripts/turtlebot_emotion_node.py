@@ -83,15 +83,19 @@ class TurtlebotEmotionNode(DogBehaviors):
     def __init__(self):
         rospy.init_node("turtlebot_emotion_node")
 
-        self.rate_hz = rospy.get_param("~rate", 10.0)
-        self.max_v = rospy.get_param("~max_linear", 0.18)
-        self.max_w = rospy.get_param("~max_angular", 1.2)
+        # Bucle de control a 20 Hz: el Kobuki publica /odom a 50 Hz y la cámara de
+        # profundidad el /scan a ~30 Hz, así cada orden usa una pose de hace <50 ms
+        # sin cargar la CPU del portátil del robot (a 10 Hz frenaba 100 ms tarde)
+        self.rate_hz = rospy.get_param("~rate", 20.0)
+        self.max_v = rospy.get_param("~max_linear", 0.3)
+        self.max_w = rospy.get_param("~max_angular", 1.5)
         self.approach_distance = rospy.get_param("~approach_distance", 0.6)
         self.comfort_distance = rospy.get_param("~comfort_distance", 0.9)
         self.retreat_distance = rospy.get_param("~retreat_distance", 1.5)
         # Radio de la base Kobuki del TurtleBot2 (el lidar va en el centro)
         self.robot_radius = rospy.get_param("~robot_radius", 0.18)
-        self.safety_distance = rospy.get_param("~safety_distance", 0.35)
+        # Algo más de margen que a 0.18 m/s: a 0.3 m/s recorre más hasta que frena
+        self.safety_distance = rospy.get_param("~safety_distance", 0.4)
         # Segundos que una emoción debe mantenerse para cambiar de comportamiento
         self.emotion_hold = rospy.get_param("~emotion_hold", 3.0)
         # Segundos mínimos que dura un comportamiento antes de aceptar otro
@@ -106,8 +110,8 @@ class TurtlebotEmotionNode(DogBehaviors):
         # algo más con el ruido de la cámara) no se toman por un trozo de pared
         self.leg_max_width = rospy.get_param("~leg_max_width", 0.15)
         # Aceleraciones máximas (m/s² y rad/s²): arrancar suave evita que patinen
-        self.acc_linear = rospy.get_param("~acc_linear", 0.3)
-        self.acc_angular = rospy.get_param("~acc_angular", 1.5)
+        self.acc_linear = rospy.get_param("~acc_linear", 0.5)
+        self.acc_angular = rospy.get_param("~acc_angular", 2.0)
         self.base_frame = rospy.get_param("~base_frame", "base_footprint")
         # [x, y, yaw] del sensor en la base; si no se da, se lee del TF
         self.sensor_param = rospy.get_param("~sensor_offset", None)
@@ -126,7 +130,7 @@ class TurtlebotEmotionNode(DogBehaviors):
 
         self.pose = None      # (x, y, yaw) en odom
         self.odom_time = -1e9  # rospy.get_time() del último /odom recibido
-        self.odom_hist = deque(maxlen=150)  # (t, pose) para la pose de cada scan
+        self.odom_hist = deque(maxlen=150)  # (t, pose) para la pose de cada scan (3 s a 50 Hz)
         self.sensor_poses = {}   # frame del scan -> (x, y, yaw) en la base
         self.blind_front = 0.0   # por debajo de esto (desde el centro) el sensor no ve
         self.bump_time = -1e9
@@ -153,6 +157,9 @@ class TurtlebotEmotionNode(DogBehaviors):
         self.st = {}          # estado interno del comportamiento activo
         self.exit_from = None  # pose al empezar a salir de debajo de la mesa
         self.exit_distance = 0.0
+        # Estado de "hide" mientras sigue escondido debajo de la mesa haciendo
+        # "idle" (pausa de la IA entre episodios): no sale de debajo ni se gira
+        self.parked = None
 
         self.tf_buffer = None
         if tf2_ros is not None and self.sensor_param is None:
@@ -212,6 +219,7 @@ class TurtlebotEmotionNode(DogBehaviors):
             self.stopped, self.override = True, None
             self.active_emotion, self.candidate = None, None
             self.behavior, self.st, self.sweep, self.exit_from = "stop", {}, None, None
+            self.parked = None
             return
         self.stopped = False
         self.override = None if label == "auto" else normalize_emotion(label)
@@ -353,9 +361,23 @@ class TurtlebotEmotionNode(DogBehaviors):
         self.behavior_since = rospy.get_time() if now is None else now
         if new_behavior == self.behavior:
             return
+        phase = self.st.get("phase")
+        under_table = self.behavior == "hide" and phase == "hidden" and "depth" in self.st
+        if under_table and new_behavior == "idle":
+            # La IA hace una pausa entre episodios: se queda escondido y quieto
+            self.parked, self.behavior, self.sweep = self.st, "idle", None
+            self.st = {}
+            return
+        if self.parked is not None:
+            parked, self.parked = self.parked, None
+            if new_behavior == "hide":
+                # Vuelve a tocar esconderse y ya está debajo: sigue ahí
+                rospy.loginfo("[hide] Sigo escondido debajo de la mesa")
+                self.behavior, self.st = "hide", parked
+                return
+            self.behavior, self.st, phase = "hide", parked, parked.get("phase")
         # Si estaba debajo de la mesa, primero sale marcha atrás
         # (en "hidden" sin mesa es que no encontró ninguna y no hay de dónde salir)
-        phase = self.st.get("phase")
         if self.behavior == "hide" and (phase in ("enter", "check", "correct")
                                         or (phase == "hidden" and "depth" in self.st)):
             self.start_exit()
@@ -382,6 +404,8 @@ class TurtlebotEmotionNode(DogBehaviors):
 
         if self.exit_from is not None:
             cmd = self.behave_exit()
+        elif self.parked is not None:
+            cmd = make_twist()   # escondido debajo de la mesa, quieto
         else:
             cmd = getattr(self, self.BEHAVIOR_METHODS.get(self.behavior, "behave_idle"))()
 

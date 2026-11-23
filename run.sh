@@ -8,7 +8,8 @@
 #   +-----------------------------+--------------------------------------------+
 #   | 2. rostopic echo velocity   | 5. [SSH] roslaunch turtlebot_bringup      |
 #   +-----------------------------+          minimal.launch                    |
-#   | 3. rostopic hz /odom        |                                            |
+#   | 3. rostopic hz /odom        +--------------------------------------------+
+#   |                             | 6. [SSH] webcam USB del robot             |
 #   +-----------------------------+--------------------------------------------+
 #
 # Uso:  bash run.sh
@@ -16,7 +17,8 @@
 # Pide el usuario, la IP y la contraseña del portátil del TurtleBot2 y luego:
 #   1. Comprueba la conexión SSH                             (falla si no puede entrar)
 #   2. Abre Terminator, la terminal 5 lanza minimal.launch   (arranca también el master de ROS en el robot)
-#   3. Cuando responde el master, la terminal 4 lanza 3dsensor.launch
+#   3. Cuando responde el master, la terminal 4 lanza 3dsensor.launch y la 6 la webcam USB
+#      del robot (scripts/robot_webcam.py, copiado al robot como ~/tfg_webcam.py)
 #   4. Comprueba que el robot está inicializado: /odom, mux de velocidad, cámara y /scan
 #                                                            (falla si alguno no aparece a tiempo)
 #   5. Arranca el menú del proyecto y los dos monitores (terminales 1, 2 y 3)
@@ -43,6 +45,9 @@ VELOCITY_TOPIC="/mobile_base/commands/velocity"
 MUX_TOPIC="/cmd_vel_mux/input/teleop"
 CAMERA_TOPIC="/camera/rgb/image_raw"
 SCAN_TOPIC="/scan"
+WEBCAM_TOPIC="/webcam/image_raw/compressed"   # scripts/robot_webcam.py
+WEBCAM_TIMEOUT=20
+WEBCAM_SCRIPT="$PROJECT_DIR/src/human_detection/scripts/robot_webcam.py"
 ODOM_MIN_RATE=40            # Hz, por debajo solo es un aviso (lo normal: unos 50 Hz)
 
 SSH_OPTIONS=(-o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
@@ -124,6 +129,11 @@ run_pane() {
         sensor)
             info "Esperando al master de ROS antes de arrancar la cámara"
             wait_flag master && ssh_robot "roslaunch turtlebot_bringup 3dsensor.launch"
+            ;;
+        webcam)
+            # Con el Python que tenga rospy y OpenCV en el robot (2 o 3, según su ROS)
+            info "Esperando al master de ROS antes de arrancar la webcam del robot"
+            wait_flag master && ssh_robot "if python3 -c \"import rospy, cv2\" 2>/dev/null; then python3 ~/tfg_webcam.py; else python ~/tfg_webcam.py; fi"
             ;;
         main)
             unset SSHPASS
@@ -207,6 +217,17 @@ fi
 if [ -z "${ROS_IP:-}${ROS_HOSTNAME:-}" ]; then
     warn "ROS_IP / ROS_HOSTNAME sin definir, puede que el robot no llegue a este PC (ver README)"
 fi
+# ROS_IP y ROS_HOSTNAME son la IP de ESTE PC (no la del robot): con otra, los nodos
+# de aquí no se pueden contactar a sí mismos y no llega la imagen ni nada del robot
+PC_IPS=" $(hostname -I) "
+for var in ROS_IP ROS_HOSTNAME; do
+    value="${!var:-}"
+    if [ -n "$value" ] && [[ "$PC_IPS" != *" $value "* ]]; then
+        error "$var=$value no es una IP de este PC ($(hostname -I | xargs)). Corrige ~/.bashrc:"
+        error "  export $var=$(hostname -I | awk '{print $1}')   (y abre una terminal nueva)"
+        exit 1
+    fi
+done
 
 export TFG_USER TFG_IP SSHPASS
 
@@ -226,6 +247,10 @@ if [ $status -ne 0 ]; then
     exit 1
 fi
 ok "Conexión SSH"
+
+# El nodo de la webcam USB del robot corre allí: se copia en cada arranque
+sshpass -e scp -q "${SSH_OPTIONS[@]}" "$WEBCAM_SCRIPT" "$TFG_USER@$TFG_IP:tfg_webcam.py" \
+    || warn "No se pudo copiar el nodo de la webcam al robot (solo estará su cámara de profundidad)"
 
 if master_online; then
     error "Ya hay un master de ROS en $TFG_IP (¿sesión anterior?). Para antes su roslaunch:"
@@ -293,11 +318,21 @@ cat > "$TFG_STATE/terminator.conf" <<EOF
       parent = right
       order = 0
       command = bash '$SCRIPT' --pane sensor
-    [[[minimal]]]
-      type = Terminal
+    [[[bottom]]]
+      type = VPaned
       parent = right
       order = 1
+      ratio = 0.6
+    [[[minimal]]]
+      type = Terminal
+      parent = bottom
+      order = 0
       command = bash '$SCRIPT' --pane minimal
+    [[[webcam]]]
+      type = Terminal
+      parent = bottom
+      order = 1
+      command = bash '$SCRIPT' --pane webcam
 [plugins]
 EOF
 
@@ -343,6 +378,14 @@ info "Esperando al láser virtual ($SCAN_TOPIC, 3dsensor.launch)"
 wait_for "$SCAN_TIMEOUT" topic_listed "$SCAN_TOPIC" \
     || fail "No se publica $SCAN_TOPIC en ${SCAN_TIMEOUT} s (mira la terminal 4)"
 ok "Láser virtual"
+
+# La webcam USB es opcional: sin ella se usa la cámara de profundidad del robot
+info "Esperando a la webcam USB del robot ($WEBCAM_TOPIC)"
+if wait_for "$WEBCAM_TIMEOUT" topic_listed "$WEBCAM_TOPIC"; then
+    ok "Webcam del robot"
+else
+    warn "La webcam USB del robot no se publica (mira la terminal 6): se podrá usar su cámara de profundidad"
+fi
 
 touch "$TFG_STATE/ready"
 ok "TurtleBot2 inicializado, arrancando el menú"

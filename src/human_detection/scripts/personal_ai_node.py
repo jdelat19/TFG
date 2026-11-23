@@ -7,6 +7,8 @@ solo la conecta con ROS.
 Entradas:
   /human_state (String JSON) de human_detector_node.py: "probabilities" de las
                7 emociones y "person" (quién es, por la cara)
+  /turtlebot_emotion/state (String JSON): comportamiento y fase del robot, para
+               acabar "esconderse" cuando ya está debajo de la mesa
 
 Salidas:
   /ai/action (String)       acción para turtlebot_emotion_node.py (~decision:=ia)
@@ -19,6 +21,7 @@ Parámetros:
   ~trigger   si se da, solo aprende con el ánimo por debajo (por defecto, siempre)
   ~measure   segundos al final del episodio con los que se mide el ánimo (5)
   ~cooldown  segundos entre episodios (4)
+  ~settle    segundos escondido antes de medir y acabar "esconderse" (10)
   ~durations {acción: segundos} para cambiar la duración de cada acción
   ~learn     false para usar lo aprendido sin seguir aprendiendo (no guarda)
 """
@@ -42,6 +45,7 @@ class PersonalAINode:
             trigger=rospy.get_param("~trigger", None),
             measure=rospy.get_param("~measure", 5.0),
             cooldown=rospy.get_param("~cooldown", 4.0),
+            settle=rospy.get_param("~settle", 10.0),
             durations=rospy.get_param("~durations", {}),
             model_params={"alpha": rospy.get_param("~alpha", 1.0),
                           "prior": rospy.get_param("~prior", 0.3)},
@@ -50,6 +54,7 @@ class PersonalAINode:
         self.state_pub = rospy.Publisher("/ai/state", String, queue_size=1)
         self.reported = None
         rospy.Subscriber("/human_state", String, self.human_callback, queue_size=5)
+        rospy.Subscriber("/turtlebot_emotion/state", String, self.robot_callback, queue_size=5)
         rospy.loginfo("IA personalizada lista")
 
     def human_callback(self, msg):
@@ -61,6 +66,13 @@ class PersonalAINode:
         if person == UNKNOWN:
             person = GUEST
         self.manager.add_sample(rospy.get_time(), person, data.get("probabilities") or None)
+
+    def robot_callback(self, msg):
+        try:
+            data = json.loads(msg.data)
+        except ValueError:
+            return
+        self.manager.robot_phase(rospy.get_time(), data.get("behavior"), data.get("phase"))
 
     def step(self):
         now = rospy.get_time()

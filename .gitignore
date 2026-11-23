@@ -34,3 +34,6 @@ CMakeLists.txt.user
 
 # Código y recursos retirados (se guardan en local, fuera de git)
 discontinued/
+
+# Grabaciones de las pruebas (demasiado grandes para GitHub)
+docs/videos/

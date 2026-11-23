@@ -51,7 +51,7 @@ def capture(name, samples, camera, period=0.3):
             view = frame.copy()
             if box is not None:
                 cv2.rectangle(view, box[:2], box[2:], (0, 200, 0), 2)
-            hint = HINTS[len(vectors) * len(HINTS) // samples]
+            hint = HINTS[min(len(vectors) * len(HINTS) // samples, len(HINTS) - 1)]
             cv2.putText(view, f"{name}: {len(vectors)}/{samples}", (10, 30),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2)
             cv2.putText(view, hint if box is not None else "No te veo la cara",

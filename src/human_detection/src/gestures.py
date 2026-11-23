@@ -6,8 +6,13 @@ MediaPipe Holistic (pose_landmarks, face_landmarks, left/right_hand_landmarks)
 e `image_shape` es (alto, ancho) de la imagen.
 
 Si en un fotograma se cumplen varios gestos, gana el de mayor `priority`
-(ver GestureDetector.detect_gestures). Los umbrales en píxeles están
-pensados para una webcam de 640x480 a ~1 m.
+(ver GestureDetector.detect_gestures).
+
+Los umbrales no están en píxeles sino en proporción al tamaño de la persona
+en la imagen: los del cuerpo en anchos de hombros (S, ~38 cm) y los de la
+mano en tamaños de mano (muñeca - base del dedo corazón). Así un gesto se
+reconoce igual con la webcam a 1 m que con la cámara del robot a 2-3 m, donde
+la persona sale mucho más pequeña.
 
 Para añadir un gesto: crear una subclase de BaseGesture (o de
 HandShapeGesture si solo depende de la forma de la mano) y añadirla a
@@ -32,16 +37,58 @@ def calculate_distance(point1: Tuple, point2: Tuple) -> float:
     return float(np.hypot(point1[0] - point2[0], point1[1] - point2[1]))
 
 
+MIN_VISIBILITY = 0.5
+
+
+def has_visibility(landmark) -> bool:
+    """MediaPipe solo rellena `visibility` en los puntos del cuerpo: en los de
+    las manos y la cara no viene (vale 0) y no hay que tenerlo en cuenta."""
+    try:
+        return landmark.HasField("visibility")
+    except (AttributeError, ValueError):
+        return hasattr(landmark, "visibility")   # objetos de prueba (SimpleNamespace)
+
+
 def get_landmark_coords(landmarks, landmark_idx: int, image_shape: Tuple) -> Optional[Tuple]:
-    """(x, y) en píxeles del landmark `landmark_idx`, o None si no se ha detectado."""
+    """(x, y) en píxeles del landmark `landmark_idx`, o None si no se ha detectado.
+
+    Los puntos del cuerpo traen `visibility`: si MediaPipe cree que el punto
+    está tapado o fuera de la imagen (< MIN_VISIBILITY) se toma como no
+    detectado, para no usar posiciones inventadas (p. ej. caderas tapadas
+    por una mesa)."""
     if landmarks is None:
         return None
     try:
         landmark = landmarks.landmark[landmark_idx]
+        if has_visibility(landmark) and landmark.visibility < MIN_VISIBILITY:
+            return None
         h, w = image_shape
         return (int(landmark.x * w), int(landmark.y * h))
     except (IndexError, AttributeError):
         return None
+
+
+def body_scale(results, image_shape) -> Optional[float]:
+    """Ancho de hombros en píxeles (S), la unidad de los gestos del cuerpo."""
+    ls = get_landmark_coords(results.pose_landmarks, 11, image_shape)
+    rs = get_landmark_coords(results.pose_landmarks, 12, image_shape)
+    if not ls or not rs:
+        return None
+    width = calculate_distance(ls, rs)
+    return width if width > 10 else None
+
+
+def hand_check_points(results, image_shape, ids=(0, 8, 12)):
+    """Puntos (px) de las manos detectadas: por defecto muñeca y puntas de
+    índice y corazón, por mano: [(muñeca, [puntos])]."""
+    out = []
+    for hand_landmarks in [results.left_hand_landmarks, results.right_hand_landmarks]:
+        if hand_landmarks:
+            pts = [get_landmark_coords(hand_landmarks, i, image_shape) for i in ids]
+            pts = [p for p in pts if p]
+            if pts:
+                out.append((get_landmark_coords(hand_landmarks, 0, image_shape), pts))
+    return out
 
 
 class BaseGesture(ABC):
@@ -61,7 +108,8 @@ class BaseGesture(ABC):
 # =============================================================================
 
 class CrossedArmsGesture(BaseGesture):
-    """Brazos cruzados: muñecas juntas (< 120 px) y codos separados (> 150 px)."""
+    """Brazos cruzados: muñecas juntas (< 0.6 S) delante del tronco (entre los
+    hombros y las caderas) y codos separados (> 0.9 S)."""
 
     def __init__(self):
         super().__init__("cruzar_brazos")
@@ -73,17 +121,26 @@ class CrossedArmsGesture(BaseGesture):
         left_elbow = get_landmark_coords(results.pose_landmarks, 13, image_shape)
         right_elbow = get_landmark_coords(results.pose_landmarks, 14, image_shape)
 
-        if not all([left_wrist, right_wrist, left_elbow, right_elbow]):
+        S = body_scale(results, image_shape)
+        if not all([left_wrist, right_wrist, left_elbow, right_elbow, S]):
             return False
 
         # Cruzar brazos: muñecas cerca, codos separados
-        wrists_close = calculate_distance(left_wrist, right_wrist) < 120
-        elbows_far = calculate_distance(left_elbow, right_elbow) > 150
+        wrists_close = calculate_distance(left_wrist, right_wrist) < 0.6 * S
+        elbows_far = calculate_distance(left_elbow, right_elbow) > 0.9 * S
+        # Las muñecas delante del tronco: por debajo de los hombros y, si se ven
+        # las caderas, por encima de ellas
+        shoulders_y = (get_landmark_coords(results.pose_landmarks, 11, image_shape)[1]
+                       + get_landmark_coords(results.pose_landmarks, 12, image_shape)[1]) / 2
+        hips = [get_landmark_coords(results.pose_landmarks, i, image_shape) for i in (23, 24)]
+        bottom = (sum(h[1] for h in hips) / 2) if all(hips) else shoulders_y + 1.5 * S
+        in_front = all(shoulders_y < w[1] < bottom for w in (left_wrist, right_wrist))
 
-        return wrists_close and elbows_far
+        return wrists_close and elbows_far and in_front
 
 class OpenArmsGesture(BaseGesture):
-    """Brazos abiertos: muñecas a más de 200 px de los hombros, a los lados y por encima de la cintura."""
+    """Brazos abiertos: cada muñeca a más de 1 S de su hombro hacia fuera y por
+    encima de la cintura (< 0.8 S por debajo de los hombros)."""
 
     def __init__(self):
         super().__init__("brazos_abiertos")
@@ -94,14 +151,17 @@ class OpenArmsGesture(BaseGesture):
         left_shoulder = get_landmark_coords(results.pose_landmarks, 11, image_shape)
         right_shoulder = get_landmark_coords(results.pose_landmarks, 12, image_shape)
 
-        if not all([left_wrist, right_wrist, left_shoulder, right_shoulder]):
+        S = body_scale(results, image_shape)
+        if not all([left_wrist, right_wrist, left_shoulder, right_shoulder, S]):
             return False
 
-        # Brazos extendidos hacia los lados
-        left_arm_extended = abs(left_wrist[0] - left_shoulder[0]) > 200
-        right_arm_extended = abs(right_wrist[0] - right_shoulder[0]) > 200
+        # Brazos extendidos hacia fuera, cada uno por su lado (no cruzados)
+        out = 1 if left_shoulder[0] > right_shoulder[0] else -1   # lado del hombro izquierdo
+        left_arm_extended = (left_wrist[0] - left_shoulder[0]) * out > 1.0 * S
+        right_arm_extended = (right_shoulder[0] - right_wrist[0]) * out > 1.0 * S
         # Y manos por encima de la cintura
-        hands_above_waist = left_wrist[1] < left_shoulder[1] + 150 and right_wrist[1] < right_shoulder[1] + 150
+        hands_above_waist = (left_wrist[1] < left_shoulder[1] + 0.8 * S
+                             and right_wrist[1] < right_shoulder[1] + 0.8 * S)
 
         return left_arm_extended and right_arm_extended and hands_above_waist
 
@@ -110,7 +170,9 @@ class OpenArmsGesture(BaseGesture):
 # =============================================================================
 
 class ScratchNeckGesture(BaseGesture):
-    """Rascarse el cuello: muñeca o índice en la zona entre los hombros y algo por debajo."""
+    """Rascarse el cuello: punta del índice o del corazón en la zona del cuello
+    (centrada entre los hombros, de 0.5 S por encima a 0.15 S por debajo de
+    la línea de los hombros y 0.3 S a cada lado)."""
 
     def __init__(self):
         super().__init__("rascarse_cuello")
@@ -119,26 +181,21 @@ class ScratchNeckGesture(BaseGesture):
     def check(self, results, image_shape):
         left_shoulder = get_landmark_coords(results.pose_landmarks, 11, image_shape)
         right_shoulder = get_landmark_coords(results.pose_landmarks, 12, image_shape)
-        if not left_shoulder or not right_shoulder:
+        S = body_scale(results, image_shape)
+        if not left_shoulder or not right_shoulder or not S:
             return False
 
-        neck_center = ((left_shoulder[0] + right_shoulder[0]) // 2,
-                       (left_shoulder[1] + right_shoulder[1]) // 2)
-        top = neck_center[1] - 30
-        bottom = neck_center[1] + 60
-        left = min(left_shoulder[0], right_shoulder[0]) - 20
-        right = max(left_shoulder[0], right_shoulder[0]) + 20
-
-        for hand_landmarks in [results.left_hand_landmarks, results.right_hand_landmarks]:
-            if hand_landmarks:
-                for idx in [0, 8]:  # muñeca y punta índice
-                    point = get_landmark_coords(hand_landmarks, idx, image_shape)
-                    if point and left <= point[0] <= right and top <= point[1] <= bottom:
-                        return True
+        cx = (left_shoulder[0] + right_shoulder[0]) / 2
+        cy = (left_shoulder[1] + right_shoulder[1]) / 2
+        for _, pts in hand_check_points(results, image_shape, ids=(8, 12)):
+            for x, y in pts:
+                if abs(x - cx) < 0.3 * S and cy - 0.5 * S <= y <= cy + 0.15 * S:
+                    return True
         return False
 
 class BiteNailsGesture(BaseGesture):
-    """Morderse las uñas: alguna punta de dedo dentro de la caja de la boca."""
+    """Morderse las uñas: alguna punta de dedo dentro de la caja de la boca
+    (con un margen de 1/4 del ancho de la boca)."""
 
     def __init__(self):
         super().__init__("morderse_unas")
@@ -159,10 +216,12 @@ class BiteNailsGesture(BaseGesture):
             return False
 
         # Bounding box de la boca
+        # Caja de la boca con un margen de un cuarto de su ancho
         xs = [p[0] for p in mouth_points]
         ys = [p[1] for p in mouth_points]
-        left, right = min(xs) - 10, max(xs) + 10
-        top, bottom = min(ys) - 10, max(ys) + 10
+        m = 0.25 * max(max(xs) - min(xs), 1)
+        left, right = min(xs) - m, max(xs) + m
+        top, bottom = min(ys) - m, max(ys) + m
 
         finger_tips = [4, 8, 12, 16, 20]
 
@@ -183,7 +242,8 @@ class BiteNailsGesture(BaseGesture):
 
 
 class HandsFaceGesture(BaseGesture):
-    """Manos en la cara: muñeca o índice dentro de la caja de la cara (frente, mentón y mejillas)."""
+    """Manos en la cara: punta del índice o del corazón dentro de la caja de la
+    cara (frente, mentón y mejillas, con un margen del 10% de su ancho)."""
 
     def __init__(self):
         super().__init__("manos_en_cara")
@@ -202,39 +262,41 @@ class HandsFaceGesture(BaseGesture):
 
         x_coords = [pt[0] for pt in face_coords]
         y_coords = [pt[1] for pt in face_coords]
-        left, right = min(x_coords) - 20, max(x_coords) + 20
-        top, bottom = min(y_coords) - 20, max(y_coords) + 20
+        m = 0.1 * max(max(x_coords) - min(x_coords), 1)
+        left, right = min(x_coords) - m, max(x_coords) + m
+        top, bottom = min(y_coords) - m, max(y_coords) + m
 
-        for hand_landmarks in [results.left_hand_landmarks, results.right_hand_landmarks]:
-            if hand_landmarks:
-                for idx in [0, 8]:  # muñeca y punta índice
-                    point = get_landmark_coords(hand_landmarks, idx, image_shape)
-                    if point:
-                        x, y = point
-                        if left <= x <= right and top <= y <= bottom:
-                            return True
+        for _, pts in hand_check_points(results, image_shape, ids=(8, 12)):
+            for x, y in pts:
+                if left <= x <= right and top <= y <= bottom:
+                    return True
         return False
 
 
 class TouchHeadGesture(BaseGesture):
-    """Tocarse la cabeza: muñeca a menos de 120 px de la nariz (landmark 0 del cuerpo)."""
+    """Tocarse la cabeza: la muñeca por encima de los hombros y la muñeca o una
+    punta de dedo a menos de 0.6 S del centro de la cabeza (0.25 S por encima
+    de la nariz). Con la cara de frente, manos_en_cara (más prioridad) gana."""
 
     def __init__(self):
         super().__init__("tocarse_cabeza")
         self.priority = 5
 
     def check(self, results, image_shape):
-        head_top = get_landmark_coords(results.pose_landmarks, 0, image_shape)
-
-        if not head_top:
+        nose = get_landmark_coords(results.pose_landmarks, 0, image_shape)
+        ls = get_landmark_coords(results.pose_landmarks, 11, image_shape)
+        rs = get_landmark_coords(results.pose_landmarks, 12, image_shape)
+        S = body_scale(results, image_shape)
+        if not nose or not ls or not rs or not S:
             return False
+        head = (nose[0], nose[1] - 0.25 * S)
+        shoulders_y = (ls[1] + rs[1]) / 2
 
-        for hand_landmarks in [results.left_hand_landmarks, results.right_hand_landmarks]:
-            if hand_landmarks:
-                wrist = get_landmark_coords(hand_landmarks, 0, image_shape)
-                if wrist and calculate_distance(wrist, head_top) < 120:
-                    return True
-
+        for wrist, pts in hand_check_points(results, image_shape):
+            if wrist is None or wrist[1] > shoulders_y:
+                continue   # mano por debajo de los hombros: no llega a la cabeza
+            if any(calculate_distance(p, head) < 0.6 * S for p in pts):
+                return True
         return False
 
 # =============================================================================
@@ -263,83 +325,8 @@ class HeadTiltGesture(BaseGesture):
 # GESTOS PERSONALIZADOS
 # =============================================================================
 
-class ThumbsUpGesture(BaseGesture):
-    """Pulgar arriba: la punta del pulgar por encima de la muñeca y del índice."""
-
-    def __init__(self):
-        super().__init__("pulgar_arriba")
-
-    def check(self, results, image_shape):
-        for hand_landmarks in [results.left_hand_landmarks, results.right_hand_landmarks]:
-            if hand_landmarks:
-                thumb_tip = get_landmark_coords(hand_landmarks, 4, image_shape)
-                index_tip = get_landmark_coords(hand_landmarks, 8, image_shape)
-                wrist = get_landmark_coords(hand_landmarks, 0, image_shape)
-
-                if all([thumb_tip, index_tip, wrist]):
-                    # Pulgar extendido hacia arriba respecto a la muñeca
-                    thumb_above_wrist = thumb_tip[1] < wrist[1] - 50
-                    # Pulgar por encima del índice
-                    thumb_above_index = thumb_tip[1] < index_tip[1] - 20
-
-                    if thumb_above_wrist and thumb_above_index:
-                        return True
-
-        return False
-
-class PointingGesture(BaseGesture):
-    """Señalar: índice estirado hacia un lado y el dedo corazón doblado."""
-
-    def __init__(self):
-        super().__init__("señalar")
-
-    def check(self, results, image_shape):
-        for hand_landmarks in [results.left_hand_landmarks, results.right_hand_landmarks]:
-            if hand_landmarks:
-                index_tip = get_landmark_coords(hand_landmarks, 8, image_shape)
-                index_mcp = get_landmark_coords(hand_landmarks, 5, image_shape)
-                middle_tip = get_landmark_coords(hand_landmarks, 12, image_shape)
-
-                if all([index_tip, index_mcp, middle_tip]):
-                    # Índice extendido y otros dedos doblados
-                    index_extended = abs(index_tip[0] - index_mcp[0]) > 60
-                    middle_bent = middle_tip[1] > index_mcp[1] + 30
-
-                    if index_extended and middle_bent:
-                        return True
-
-        return False
-
-class PeaceSignGesture(BaseGesture):
-    """Seña de paz: índice y corazón hacia arriba, anular y meñique doblados."""
-
-    def __init__(self):
-        super().__init__("paz")
-
-    def check(self, results, image_shape):
-        for hand_landmarks in [results.left_hand_landmarks, results.right_hand_landmarks]:
-            if hand_landmarks:
-                index_tip = get_landmark_coords(hand_landmarks, 8, image_shape)
-                middle_tip = get_landmark_coords(hand_landmarks, 12, image_shape)
-                ring_tip = get_landmark_coords(hand_landmarks, 16, image_shape)
-                pinky_tip = get_landmark_coords(hand_landmarks, 20, image_shape)
-                wrist = get_landmark_coords(hand_landmarks, 0, image_shape)
-
-                if all([index_tip, middle_tip, ring_tip, pinky_tip, wrist]):
-                    # Índice y medio extendidos
-                    index_extended = index_tip[1] < wrist[1] - 50
-                    middle_extended = middle_tip[1] < wrist[1] - 50
-                    # Anular y meñique doblados
-                    ring_bent = ring_tip[1] > wrist[1] - 20
-                    pinky_bent = pinky_tip[1] > wrist[1] - 20
-
-                    if index_extended and middle_extended and ring_bent and pinky_bent:
-                        return True
-
-        return False
-
 class HandsTogetherGesture(BaseGesture):
-    """Manos juntas: las dos muñecas a menos de 100 px."""
+    """Manos juntas: las dos muñecas a menos de 0.45 S."""
 
     def __init__(self):
         super().__init__("manos_juntas")
@@ -347,14 +334,15 @@ class HandsTogetherGesture(BaseGesture):
     def check(self, results, image_shape):
         left_wrist = get_landmark_coords(results.pose_landmarks, 15, image_shape)
         right_wrist = get_landmark_coords(results.pose_landmarks, 16, image_shape)
+        S = body_scale(results, image_shape)
 
-        if left_wrist and right_wrist:
-            return calculate_distance(left_wrist, right_wrist) < 100
+        if left_wrist and right_wrist and S:
+            return calculate_distance(left_wrist, right_wrist) < 0.45 * S
 
         return False
 
 class HandsOnHipsGesture(BaseGesture):
-    """Manos en las caderas: cada muñeca a menos de 100 px de su cadera."""
+    """Manos en las caderas: cada muñeca a menos de 0.5 S de su cadera."""
 
     def __init__(self):
         super().__init__("manos_en_caderas")
@@ -364,9 +352,10 @@ class HandsOnHipsGesture(BaseGesture):
         rw = get_landmark_coords(results.pose_landmarks, 16, image_shape)
         lh = get_landmark_coords(results.pose_landmarks, 23, image_shape)
         rh = get_landmark_coords(results.pose_landmarks, 24, image_shape)
-        if not all([lw, rw, lh, rh]):
+        S = body_scale(results, image_shape)
+        if not all([lw, rw, lh, rh, S]):
             return False
-        return calculate_distance(lw, lh) < 100 and calculate_distance(rw, rh) < 100
+        return calculate_distance(lw, lh) < 0.5 * S and calculate_distance(rw, rh) < 0.5 * S
 
 # =============================================================================
 # GESTOS POR FORMA DE LA MANO
@@ -492,6 +481,41 @@ class ThumbsDownGesture(HandShapeGesture):
         return fingers["thumb"] and others_folded and thumb_down
 
 
+class ThumbsUpGesture(HandShapeGesture):
+    """Pulgar arriba: solo el pulgar extendido y apuntando hacia arriba."""
+
+    def __init__(self):
+        super().__init__("pulgar_arriba", priority=1)
+
+    def check_hand(self, pts, fingers):
+        others_folded = not any(fingers[f] for f in FINGERS)
+        highest_knuckle = min(pts[i][1] for i in (5, 9, 13, 17))
+        thumb_up = pts[4][1] < highest_knuckle - 0.3 * hand_size(pts) and pts[4][1] < pts[3][1]
+        return fingers["thumb"] and others_folded and thumb_up
+
+
+class PointingGesture(HandShapeGesture):
+    """Señalar: solo el índice extendido (corazón, anular y meñique doblados)."""
+
+    def __init__(self):
+        super().__init__("señalar", priority=1)
+
+    def check_hand(self, pts, fingers):
+        return (fingers["index"] and not fingers["middle"] and not fingers["ring"]
+                and not fingers["pinky"])
+
+
+class PeaceSignGesture(HandShapeGesture):
+    """Seña de paz: índice y corazón extendidos, anular y meñique doblados."""
+
+    def __init__(self):
+        super().__init__("paz", priority=1)
+
+    def check_hand(self, pts, fingers):
+        return (fingers["index"] and fingers["middle"]
+                and not fingers["ring"] and not fingers["pinky"])
+
+
 class WaveGesture(BaseGesture):
     """Mano abierta moviéndose de lado a lado."""
 
@@ -547,12 +571,10 @@ DEFAULT_GESTURES = [
     # Gestos faciales
     HeadTiltGesture(),
 
-    # Gestos personalizados
+    # Gestos por forma de la mano
     ThumbsUpGesture(),
     PointingGesture(),
     PeaceSignGesture(),
-
-    # Gestos por forma de la mano
     FistGesture(),
     OpenHandGesture(),
     WaveGesture(),

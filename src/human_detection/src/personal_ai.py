@@ -58,6 +58,13 @@ VALENCE = {
     "miedo": -0.7, "triste": -0.8, "enojo": -0.9,
 }
 
+# Preferencia fija al elegir: con enojo, esconderse (rabo entre las patas) gana
+# `ANGRY_HIDE_BIAS` puntos por cada unidad de probabilidad de enojo. Se suma a la
+# puntuación al elegir, no a lo aprendido: si a alguien le molesta de verdad
+# que se esconda, las recompensas negativas acaban pesando más que el sesgo.
+ANGRY_HIDE_BIAS = 0.25
+CHOICE_BIAS = {"hide": {"enojo": ANGRY_HIDE_BIAS}}
+
 PROFILES_DIR = os.path.expanduser("~/.tfg_ia/perfiles")
 GUEST = "invitado"   # perfil de las personas no registradas
 
@@ -147,20 +154,26 @@ class LinUCB:
             out[a] = (mean, width, mean + self.alpha * width)
         return out
 
+    @staticmethod
+    def bias(action, x):
+        """Preferencia fija de `action` en el estado x (CHOICE_BIAS)."""
+        return sum(w * x[EMOTIONS.index(e)] for e, w in CHOICE_BIAS.get(action, {}).items())
+
     def select(self, x, allowed=None, alpha=None):
-        """Acción con mayor UCB (empates al azar) entre las permitidas. `alpha`
-        cambia la exploración solo para esta elección (ver mood_alpha)."""
+        """Acción con mayor UCB (empates al azar) entre las permitidas, más la
+        preferencia fija (bias). `alpha` cambia la exploración solo para esta
+        elección (ver mood_alpha)."""
         alpha = self.alpha if alpha is None else alpha
-        scores = {a: m + alpha * w for a, (m, w, _) in self.scores(x).items()}
+        scores = {a: m + alpha * w + self.bias(a, x) for a, (m, w, _) in self.scores(x).items()}
         candidates = [a for a in self.actions if allowed is None or a in allowed]
         best = max(scores[a] for a in candidates)
         ties = [a for a in candidates if scores[a] >= best - 1e-9]
         return ties[int(self.rng.integers(len(ties)))]
 
     def best(self, x):
-        """Acción con mayor recompensa esperada, sin exploración."""
+        """Acción con mayor recompensa esperada (más la preferencia fija), sin exploración."""
         scores = self.scores(x)
-        return max(self.actions, key=lambda a: scores[a][0])
+        return max(self.actions, key=lambda a: scores[a][0] + self.bias(a, x))
 
     def update(self, x, action, reward):
         self.A[action] += np.outer(x, x)
@@ -248,8 +261,14 @@ class EpisodeManager:
     Fases:
       wait     observa a la persona `observe` s y empieza un episodio (con
                cualquier ánimo, salvo que esté por encima de `trigger`)
-      act      ejecuta la acción elegida durante duration(acción) s
+      act      ejecuta la acción elegida durante duration(acción) s. Esconderse
+               dura lo que tarde el robot en llegar debajo de la mesa: acaba
+               `settle` s después de que el robot diga que está escondido
+               (robot_phase) y como mucho duration("hide")
       cooldown deja `cooldown` s de margen antes del siguiente episodio
+
+    Mientras observa (wait) devuelve "idle": así el robot no empieza la acción
+    de la tabla fija para cambiarla 2 s después por la que elige la IA.
 
     Un episodio se descarta (no se aprende de él) si cambia la persona o si no
     se le ve la cara en al menos `min_face` de las muestras.
@@ -258,16 +277,17 @@ class EpisodeManager:
     (para enseñar lo aprendido sin que siga probando).
     """
 
-    DEFAULT_DURATIONS = {"greet": 15.0, "console": 15.0, "hide": 40.0, "beside": 15.0,
+    # hide es el máximo: buscar la mesa, ir, alinearse y entrar tarda ~1 min
+    DEFAULT_DURATIONS = {"greet": 15.0, "console": 15.0, "hide": 120.0, "beside": 15.0,
                          "curious": 18.0, "follow": 15.0, "play": 12.0, "sniff": 20.0,
                          "idle": 12.0}
 
     def __init__(self, profiles_dir=PROFILES_DIR, observe=2.0, measure=5.0, trigger=None,
                  cooldown=4.0, min_face=0.6, durations=None, model_params=None,
-                 save=True, explore=True):
+                 save=True, explore=True, settle=10.0):
         self.profiles_dir = profiles_dir
         self.observe, self.measure, self.trigger = observe, measure, trigger
-        self.cooldown, self.min_face = cooldown, min_face
+        self.cooldown, self.min_face, self.settle = cooldown, min_face, settle
         self.durations = dict(self.DEFAULT_DURATIONS, **(durations or {}))
         self.model_params = model_params or {}
         self.save_profiles = save
@@ -323,7 +343,7 @@ class EpisodeManager:
         if self.phase == "act":
             ep = self.episode
             info.update(person=ep["person"], action=ep["action"])
-            if t - ep["t0"] < self.duration(ep["action"]):
+            if t < ep["t_end"]:
                 return ep["action"], info
             self.finish_episode(t)
             self.phase, self.phase_start = "cooldown", t
@@ -335,9 +355,9 @@ class EpisodeManager:
             self.phase, self.phase_start = "wait", t
             info["phase"] = "wait"
 
-        # wait
+        # wait: quieto mientras observa (sin nadie delante, None)
         if probs is None or len(recent) < 3 or t - self.phase_start < self.observe:
-            return (BEHAVIORS[dominant(probs)] if probs else None), info
+            return ("idle" if probs else None), info
         v0 = valence(probs)
         if self.trigger is not None and v0 >= self.trigger:
             # Solo se aprende con ánimo bajo: con el alto, la tabla fija
@@ -349,11 +369,21 @@ class EpisodeManager:
             action = model.select(x, alpha=mood_alpha(model.alpha, v0))
         else:
             action = model.best(x)
-        self.episode = {"t0": t, "person": person, "x": x, "probs": probs, "v0": v0,
+        self.episode = {"t0": t, "t_end": t + self.duration(action), "person": person, "x": x, "probs": probs, "v0": v0,
                         "emotion": dominant(probs), "action": action}
         self.phase, self.phase_start = "act", t
         info.update(phase="act", action=action, person=person)
         return action, info
+
+    def robot_phase(self, t, behavior, phase):
+        """Estado del robot (/turtlebot_emotion/state). Cuando está escondido
+        (o se ha rendido sin mesa, que también acaba en "hidden"), el episodio
+        de esconderse termina `settle` s después, para medir el ánimo ya debajo."""
+        ep = self.episode
+        if (self.phase == "act" and ep is not None and ep["action"] == behavior == "hide"
+                and phase == "hidden" and not ep.get("settling")):
+            ep["settling"] = True
+            ep["t_end"] = min(ep["t_end"], t + self.settle)
 
     def finish_episode(self, t):
         """Calcula la recompensa del episodio y actualiza el modelo de la persona."""
@@ -361,7 +391,8 @@ class EpisodeManager:
         during = self.window(ep["t0"], t)
         faces = [s for s in during if s[2] is not None]
         result = dict(ep, t1=t, learned=False)
-        result.pop("x")
+        for key in ("x", "t_end", "settling"):
+            result.pop(key, None)
         if not during or len(faces) < self.min_face * len(during):
             result["reason"] = "no se le ha visto la cara lo suficiente"
         elif any(n not in (None, ep["person"]) and ep["person"] != GUEST for _, n, _ in faces):

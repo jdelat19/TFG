@@ -91,6 +91,32 @@ def media_path(base_path, mode, payload):
 
 
 # ---------------------------------------------------------------------------
+# 2b. Emoción del robot: cómo se siente el perro según lo que está haciendo
+# ---------------------------------------------------------------------------
+ROBOT_EMOTIONS = {
+    "greet": "contento",       # saluda moviendo la cola
+    "approach": "contento",
+    "play": "jugueton",
+    "console": "carinoso",     # se pone triste contigo para consolarte
+    "hide": "asustado",        # rabo entre las patas
+    "retreat": "asustado",
+    "beside": "protector",     # se queda a tu lado
+    "curious": "curioso",
+    "spin": "curioso",
+    "sniff": "explorando",
+    "follow": "tranquilo",
+    "comfort": "tranquilo",
+    "idle": "tranquilo",
+    "stop": "parado",
+}
+
+
+def robot_emotion(behavior):
+    """Emoción del robot para un comportamiento (None si no hay)."""
+    return ROBOT_EMOTIONS.get(behavior)
+
+
+# ---------------------------------------------------------------------------
 # 3. Voz: combinar la emoción del texto y la del tono
 # ---------------------------------------------------------------------------
 # Clases del modelo de tono (superb/wav2vec2-base-superb-er, IEMOCAP)

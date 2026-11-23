@@ -63,7 +63,10 @@
         <param name="cmd_vel_topic" value="$(arg cmd_vel_topic)" />
         <param name="decision" value="$(arg decision)" />
         <param name="debug_dir" value="$(arg debug_dir)" />
-        <param name="max_linear" value="0.18" />
+        <!-- Velocidad (m/s y rad/s) y bucle de control a 20 Hz (odom del Kobuki a 50 Hz) -->
+        <param name="max_linear" value="0.3" />
+        <param name="max_angular" value="1.5" />
+        <param name="rate" value="20.0" />
         <param name="approach_distance" value="0.6" />
         <param name="comfort_distance" value="0.9" />
         <param name="retreat_distance" value="1.5" />

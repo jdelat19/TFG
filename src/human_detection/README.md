@@ -41,7 +41,7 @@ Guía de instalación y uso: [README principal](../../README.md).
 
 ## Detección
 
-- **Gestos** (`gestures.py`): reglas sobre distancias entre puntos. Si se cumplen varios gana el de
+- **Gestos** (`gestures.py`): reglas sobre distancias entre puntos, en proporción al ancho de hombros (cuerpo) o al tamaño de la mano (manos), para que valgan igual cerca de la webcam que lejos de la cámara del robot. Si se cumplen varios gana el de
   más prioridad, y para publicarse tiene que aparecer en 7 de los últimos 12 fotogramas.
   - Cuerpo: `cruzar_brazos`, `brazos_abiertos`, `manos_en_caderas`, `manos_juntas`.
   - Manos y cara: `rascarse_cuello`, `morderse_unas`, `manos_en_cara`, `tocarse_cabeza`, `cabeza_inclinada`.
@@ -69,14 +69,14 @@ profundidad que estima MediaPipe.
 **Decisión** (`turtlebot_emotion_node.py`): una emoción nueva tiene que mantenerse 3 s (8 s si es
 neutral) y el comportamiento actual tiene que llevar al menos 5 s; así no da tirones.
 `/emotion_override` se salta esa espera (`auto` vuelve a la cámara, `parar` detiene el robot).
-Cada ciclo (10 Hz) limita la aceleración y anula el avance si hay algo a menos de 35 cm en el
+Cada ciclo (20 Hz) limita la aceleración y anula el avance si hay algo a menos de 40 cm en el
 pasillo del robot. Sin `/odom` durante 0,5 s, se para.
 
 **Comportamientos de perro** (`dog_behaviors.py`, sobre las utilidades de `turtlebot_behaviors.py`):
 
 | Comportamiento | Emoción (tabla fija) | Qué hace |
 |---|---|---|
-| `greet` | feliz | Se acerca a 0,6 m (máx. 0,18 m/s) y mueve la cola: 8 giros de ±15° medidos con odometría |
+| `greet` | feliz | Se acerca a 0,6 m (máx. 0,3 m/s) y mueve la cola: 8 giros de ±15° medidos con odometría |
 | `console` | triste | Se acerca a la mitad de velocidad hasta 0,5 m y se queda quieto |
 | `hide` | enojo, disgusto | Retrocede 35 cm mirando a la persona (`backoff`) y busca mesa (abajo) |
 | `beside` | miedo | Va a un punto a 0,6 m de la persona, a 70° de la línea persona-robot (fijado al empezar), y la mira |

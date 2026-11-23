@@ -75,8 +75,13 @@ rosrun human_detection launch_menu.py
 | IA personalizada → Simulación con IA y persona virtual | Gazebo + una persona virtual con gustos ocultos: se ve aprender sin cámara |
 | IA personalizada → Simulación con IA y cámara | Gazebo + tu webcam: el robot aprende qué te anima a ti |
 | IA personalizada → Robot real con IA | Igual con el TurtleBot2 real |
+| IA personalizada → Robot real con IA y emociones a elegir | Eliges una persona registrada y, en un panel, cómo está: la IA mueve el TurtleBot2 real y aprende de cómo cambias la emoción. Se ve la cámara del robot (solo para mirar) con la emoción del robot y el mapa mental |
 | IA personalizada → Ver lo que ha aprendido | Para cada emoción, cuánto espera que te ayude cada acción |
 | IA personalizada → Borrar persona | Borra su cara y todo lo aprendido de ella |
+
+Con el TurtleBot, la ventana de la cámara muestra también **la emoción del robot**: cómo se
+siente el perro según lo que hace (contento al saludar, asustado al esconderse, cariñoso al
+consolar, curioso, juguetón, protector...), qué está haciendo y a qué emoción reacciona.
 
 En la simulación el menú pregunta el mundo (habitación con mesa, pasillo, varias mesas o habitación
 vacía) y el sensor (lidar 360° o cámara de profundidad como el robot real). Con el TurtleBot se abre
@@ -106,10 +111,15 @@ lo que te molesta y mantiene lo que te gusta**. Para no molestar a propósito, e
 peor estás: con ánimo bajo prueba cosas nuevas; con ánimo alto apenas explora y se queda con lo que
 funciona, salvo que tu ánimo baje.
 
+**Con enojo prefiere esconderse debajo de la mesa**: al elegir, esconderse gana un extra
+proporcional a la probabilidad de enojo (`ANGRY_HIDE_BIAS` en `personal_ai.py`). Mientras aprende
+se esconde con enojo un 50 % más de veces que sin el extra, pero si a alguien le sienta mal de
+verdad, lo aprendido acaba pesando más y deja de hacerlo.
+
 Al principio se comporta como la tabla fija y se va separando según aprende. Con personas virtuales
 (`ai_benchmark.py`, 100 episodios cada una, a veces mal y a veces contentas): elige la mejor acción
-el 60 % de las veces frente al 10 % de la tabla fija, y estando contenta hace algo que le molesta
-el 2 % de las veces frente al 20 %. A quien le molesta que le salude deja de saludarle (0 %):
+el 61 % de las veces frente al 10 % de la tabla fija, y estando contenta hace algo que le molesta
+el 3 % de las veces frente al 20 %. A quien le molesta que le salude deja de saludarle (0 %):
 
 ![Aprendizaje de la IA](docs/ia_aprendizaje.png)
 
@@ -131,10 +141,13 @@ Las caras se guardan solo en este PC como vectores (no como fotos) y se borran d
    (las IP salen con `hostname -I` en cada máquina). El master de ROS corre en el robot.
 2. Encender la base Kobuki y el portátil del robot, y conectar los dos equipos a la misma red.
 3. En el PC: `bash run.sh`. Pide usuario, IP y contraseña del portátil del robot, arranca por SSH la
-   base y la cámara, comprueba que llegan `/odom`, `/scan` y la imagen, y abre Terminator con el
-   menú (terminal 1) y los monitores de velocidad y odometría.
+   base, la cámara de profundidad y, si hay una webcam USB conectada al portátil del robot, también
+   esa (`robot_webcam.py`, terminal 6). Comprueba que llegan `/odom`, `/scan` y la imagen, y abre
+   Terminator con el menú (terminal 1) y los monitores de velocidad y odometría.
 4. Colocar el robot **mirando a la persona, a ~1 m**, y elegir en el menú **TurtleBot → Robot real**
-   (o **con emociones a elegir** para controlarlo a mano). Al terminar, cerrar Terminator.
+   (o **con emociones a elegir** para controlarlo a mano). Para ver a la persona se usa la **webcam USB
+   del robot** si está y, si no, la cámara del TurtleBot; el robot se mueve siempre con la cámara de
+   profundidad y la odometría de la base. Al terminar, cerrar Terminator.
 
 Para esconderse hace falta una mesa o silla más alta que el robot (~45 cm), con patas separadas al
 menos 45 cm y visibles a la altura de la cámara (~30 cm del suelo), con ~1,5 m libres delante.

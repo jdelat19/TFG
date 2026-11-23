@@ -14,6 +14,9 @@ Cada opción acaba llamando a roslaunch con los argumentos adecuados:
   Robot real con emociones a elegir  igual, con el panel (el robot obedece al panel)
   IA personalizada                   igual que las de arriba con decision:=ia, más
                                      registrar personas y ver lo aprendido
+  Robot real con IA y emociones      decision:=ia sin cámara; el panel publica en
+  a elegir                           /human_state la persona registrada elegida
+                                     y su emoción, como haría la cámara
 
 Las simulaciones siempre usan un roscore local (local_env) para no mover el
 robot real por error si ROS_MASTER_URI apunta a él.
@@ -279,15 +282,17 @@ def run_turtlebot_real(*extra):
         lines.append(yellow("  Apunta a este PC: lanza en el portátil del TurtleBot2"))
         lines.append(dim("    roslaunch turtlebot_bringup minimal.launch  (y el driver del lidar)"))
         lines.append(dim("    roslaunch turtlebot_bringup 3dsensor.launch  (cámara del robot)"))
+    lines.append(camera_line(master))
     lines.append(dim("  Coloca el robot mirando hacia ti, a ~1 m."))
 
     confirm = choose("TurtleBot real", "¿Lanzar?", [
         option("Sí, lanzar", value=True),
         option("No, volver", value=False),
     ], selected=False, footer="\n".join(lines))
-    if confirm:
-        roslaunch("turtlebot_emotion.launch", "use_camera:=true", "map:=true",
-                  f"image_topic:={robot_image_topic(master)}", *extra)
+    if not confirm:
+        return
+    roslaunch("turtlebot_emotion.launch", "use_camera:=true", "map:=true",
+              *camera_launch_args(person_camera(master)), *extra)
 
 
 EMOTIONS = [
@@ -326,9 +331,49 @@ rospy.sleep(0.5)  # que llegue el último mensaje antes de salir
 """
 
 
+# Panel de la IA: hace de cámara. Publica a 10 Hz en /human_state la emoción
+# elegida para la persona registrada, y la IA elige qué hace el robot y aprende
+# de cómo cambia. "parar" deja de publicar y para el robot (/emotion_override);
+# la siguiente emoción lo reanuda con "auto" (que no se salta la IA).
+HUMAN_SENDER = r"""
+import json, sys, threading, rospy
+from std_msgs.msg import String
+name, emotions = sys.argv[1], sys.argv[2].split(",")
+rospy.init_node("ai_emotion_panel", anonymous=True, disable_signals=True)
+human = rospy.Publisher("/human_state", String, queue_size=10)
+override = rospy.Publisher("/emotion_override", String, queue_size=1, latch=True)
+state = {"emotion": None, "done": False}
+
+def read_panel():
+    for line in sys.stdin:
+        label = line.strip()
+        if label == "parar":
+            state["emotion"] = None
+            override.publish(String(data="parar"))
+        elif label in emotions:
+            if state["emotion"] is None:
+                override.publish(String(data="auto"))
+            state["emotion"] = label
+    state["done"] = True
+
+threading.Thread(target=read_panel, daemon=True).start()
+rate = rospy.Rate(10)
+while not state["done"]:
+    e = state["emotion"]
+    if e:
+        rest = 0.1 / (len(emotions) - 1)
+        probs = {x: 0.9 if x == e else rest for x in emotions}
+        human.publish(String(data=json.dumps({
+            "emotion": e.capitalize(), "confidence": 0.9, "probabilities": probs,
+            "person": name, "gesture": "Ninguno"})))
+    rate.sleep()
+rospy.sleep(0.5)  # que llegue el último "parar" antes de salir
+"""
+
+
 class EmotionSender:
-    def __init__(self, env, log):
-        self.proc = subprocess.Popen([sys.executable, "-c", SENDER], stdin=subprocess.PIPE,
+    def __init__(self, env, log, script=SENDER, args=()):
+        self.proc = subprocess.Popen([sys.executable, "-c", script, *args], stdin=subprocess.PIPE,
                                      stdout=log, stderr=subprocess.STDOUT, env=env,
                                      text=True, start_new_session=True)
 
@@ -369,26 +414,34 @@ def run_turtlebot_real_manual():
     pero el robot solo obedece a las emociones del panel. También se abre el
     mapa mental.
     """
+    master = confirm_real_robot("TurtleBot real · emociones a mano")
+    if master is None:
+        return
+    run_emotion_panel(
+        ["use_camera:=true", *camera_launch_args(person_camera(master)), "map:=true",
+         "debug_dir:=" + os.path.expanduser("~/.ros/tfg_vueltas")],
+        dict(os.environ), REAL_LOG, camera_cmd=None,
+        title="Emociones para el TurtleBot real", subtitle=master,
+        starting="Arrancando el nodo del robot...", name="el nodo del robot",
+        initial="parar")
+
+
+def confirm_real_robot(title):
+    """Comprueba el robot real y pide confirmación. Devuelve ROS_MASTER_URI o None."""
     master = os.environ.get("ROS_MASTER_URI", "")
     clear()
     print(dim(f"\n  Comprobando el robot en {master or '(ROS_MASTER_URI sin definir)'}..."))
     problems = check_real_robot(master)
     lines = [f"  ROS_MASTER_URI = {cyan(master or '(sin definir)')}"]
     lines += [red("  ✗ " + p) for p in problems] or [green("  ✓ Llegan /scan y /odom del robot")]
+    if not problems:
+        lines.append(camera_line(master))
     lines += [dim("  Coloca el robot mirando hacia ti, a ~1 m, y deja sitio alrededor."),
               dim("  Ten a mano el botón \"parar\" (o Ctrl+C) por si acaso.")]
     entries = [option("Sí, lanzar", value=True), option("No, volver", value=False)]
-    confirm = choose("TurtleBot real · emociones a mano", "¿Lanzar?", entries,
+    confirm = choose(title, "¿Lanzar?", entries,
                      selected=False if problems else True, footer="\n".join(lines))
-    if not confirm:
-        return
-    run_emotion_panel(
-        ["use_camera:=true", f"image_topic:={robot_image_topic(master)}", "map:=true",
-         "debug_dir:=" + os.path.expanduser("~/.ros/tfg_vueltas")],
-        dict(os.environ), REAL_LOG, camera_cmd=None,
-        title="Emociones para el TurtleBot real", subtitle=master,
-        starting="Arrancando el nodo del robot...", name="el nodo del robot",
-        initial="parar")
+    return master if confirm else None
 
 
 RGB_TOPIC = "/camera/rgb/image_raw"
@@ -410,6 +463,34 @@ def robot_image_topic(master):
     return RGB_TOPIC
 
 
+WEBCAM_TOPIC = "/webcam/image_raw/compressed"   # robot_webcam.py, en el portátil del robot
+
+
+def person_camera(master):
+    """Topic de la cámara con la que se ve a la persona en los modos del robot real.
+
+    La webcam USB del robot (robot_webcam.py, la arranca run.sh) si se está
+    publicando; si no, la parte RGB de la cámara de profundidad del TurtleBot.
+    El robot se mueve siempre con la cámara de profundidad (/scan) y la
+    odometría de la base, sea cual sea esta cámara.
+    """
+    if WEBCAM_TOPIC in robot_topics(master):
+        return WEBCAM_TOPIC
+    return robot_image_topic(master)
+
+
+def camera_line(master):
+    """Línea para la confirmación: con qué cámara se ve a la persona."""
+    if person_camera(master) == WEBCAM_TOPIC:
+        return green("  ✓ Te ve la webcam USB del robot; se mueve con su cámara de profundidad")
+    return yellow("  ! Sin webcam USB: te ve la cámara del TurtleBot (mira la terminal 6)")
+
+
+def camera_launch_args(topic):
+    """Argumento de turtlebot_emotion.launch para la cámara de la persona."""
+    return [f"image_topic:={topic}"]
+
+
 def check_real_robot(master):
     """Lista de problemas que impiden probar con el robot real (vacía si todo bien)."""
     if not master or "localhost" in master or "127.0.0.1" in master:
@@ -427,11 +508,14 @@ def check_real_robot(master):
 
 
 def run_emotion_panel(launch_args, env, log_path, camera_cmd, title, subtitle, starting, name,
-                      initial=None):
+                      initial=None, emotions=EMOTIONS, sender_args=None, camera_auto=False):
     """Lanza turtlebot_emotion.launch en segundo plano y abre el panel de emociones.
 
     Con `camera_cmd` el panel tiene la opción "cámara" para abrirla y usar su
-    emoción; sin él, no. `initial` se manda nada más arrancar.
+    emoción; sin él, no. Con `camera_auto` la cámara se abre al arrancar y
+    solo se mira (no hay opción "cámara"). `initial` se manda nada más arrancar. `emotions` son
+    las opciones del panel. Con `sender_args` (nombre de la persona) el panel
+    hace de cámara para la IA (HUMAN_SENDER) en lugar de forzar la emoción.
     """
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     log = open(log_path, "w")
@@ -454,11 +538,16 @@ def run_emotion_panel(launch_args, env, log_path, camera_cmd, title, subtitle, s
                 pause(red(f"\n  roslaunch ha terminado. Mira el log: {log_path}"))
                 return
             time.sleep(0.5)
-        sender = EmotionSender(env, log)
+        if sender_args is None:
+            sender = EmotionSender(env, log)
+        else:
+            sender = EmotionSender(env, log, HUMAN_SENDER, sender_args)
         if initial:
             sender.send(initial)
-        emotion_panel(sender, proc, start_camera if camera_cmd else None,
-                      lambda: camera["proc"], title, subtitle, log_path, initial)
+        if camera_auto:
+            start_camera()
+        emotion_panel(sender, proc, start_camera if camera_cmd and not camera_auto else None,
+                      lambda: camera["proc"], title, subtitle, log_path, initial, emotions)
         if proc.poll() not in (None, 0):
             pause(red(f"\n  roslaunch ha terminado con error. Mira el log: {log_path}"))
     except KeyboardInterrupt:
@@ -474,9 +563,9 @@ def run_emotion_panel(launch_args, env, log_path, camera_cmd, title, subtitle, s
 
 
 def emotion_panel(sender, proc, start_camera, camera_proc, title, subtitle, log_path,
-                  last=None):
+                  last=None, emotions=EMOTIONS):
     """Panel de emociones. Sin `start_camera` no se ofrece la opción "cámara"."""
-    entries = [option(name, action, name) for name, action in EMOTIONS]
+    entries = [option(name, action, name) for name, action in emotions]
     entries.append(section(""))
     if start_camera is not None:
         entries.append(option("cámara", "abre la cámara y usa la emoción detectada", "auto"))
@@ -520,6 +609,36 @@ def run_ai_sim_virtual():
         return
     roslaunch("turtlebot_emotion.launch", "gazebo:=true", "use_camera:=false",
               "virtual_person:=true", "map:=true", *AI, *world, env=local_env())
+
+
+def run_ai_real_manual():
+    """Robot real con IA: el panel dice cómo está una persona registrada.
+
+    Sin cámara: el panel publica /human_state con esa persona y la emoción
+    elegida, la IA decide qué hace el robot y aprende de cómo cambias la
+    emoción después (se guarda en el perfil de esa persona).
+    """
+    from emotions import EMOTIONS as ALL_EMOTIONS
+    name = choose_profile("Robot real con IA · emociones a elegir")
+    if name is None:
+        return
+    master = confirm_real_robot(f"TurtleBot real · IA para {name}")
+    if master is None:
+        return
+    topic = person_camera(master)
+    emotions = [("parar", "se para del todo (hasta elegir otra emoción)")]
+    emotions += [(e, f"{name} está {e}") for e in ALL_EMOTIONS]
+    # La cámara del robot se ve (con la emoción que detecta) pero publica en otro
+    # topic: quien manda es el panel
+    camera = ["rosrun", "human_detection", "human_detector_node.py",
+              f"_image_topic:={topic}", "_state_topic:=/human_state_camera"]
+    run_emotion_panel(
+        ["use_camera:=false", "map:=true", *AI,
+         "debug_dir:=" + os.path.expanduser("~/.ros/tfg_vueltas")],
+        dict(os.environ), REAL_LOG, camera_cmd=camera, camera_auto=True,
+        title=f"¿Cómo está {name}?", subtitle="La IA elige qué hace el robot real",
+        starting="Arrancando el nodo del robot y la IA...", name="el nodo del robot",
+        initial="parar", emotions=emotions, sender_args=[name, ",".join(ALL_EMOTIONS)])
 
 
 def register_person():
@@ -615,6 +734,8 @@ MENU = [
            run_ai_sim_virtual),
     option("Simulación con IA y cámara", "aprende contigo", lambda: run_turtlebot_sim_camera(*AI)),
     option("Robot real con IA", value=lambda: run_turtlebot_real(*AI)),
+    option("Robot real con IA y emociones a elegir", "eliges cómo está la persona registrada",
+           run_ai_real_manual),
     option("Ver lo que ha aprendido", value=show_learned),
     option("Borrar persona", "su cara y lo aprendido", delete_person),
     section(""),

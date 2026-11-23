@@ -104,10 +104,9 @@ debajo `Emocion: ...` con las tres emociones más probables.
 - **Cómo:** con el torso entero a la vista (~1,5 m), hacer cada gesto 10 veces durante 2 s y
   anotar cuántas veces aparece. Repetir a 1 m y a 2,5 m.
 - **Lo esperable:** el gesto aparece ~1 s después de empezar (tiene que verse en 7 de los últimos
-  12 fotogramas) y desaparece ~1 s después de soltarlo. Los umbrales están en píxeles para una
-  webcam de 640 × 480 a ~1 m: más lejos, el cuerpo es más pequeño y `brazos_abiertos` cuesta más;
-  más cerca, `manos_juntas` salta con facilidad. Cruzar los brazos gana a manos juntas (más
-  prioridad).
+  12 fotogramas) y desaparece ~1 s después de soltarlo. Los umbrales van en proporción al ancho
+  de hombros, así que el resultado debería ser parecido a 1 m y a 2,5 m (más lejos MediaPipe pierde
+  antes las manos). Cruzar los brazos gana a manos juntas (más prioridad).
 - **Grabar:** a la persona entera y la ventana.
 
 ### B4. Gestos de manos en la cara y la cabeza

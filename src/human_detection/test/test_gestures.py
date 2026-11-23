@@ -78,6 +78,9 @@ CASES = {
     "cuernos": dict(extended=("index", "pinky")),
     "llamame": dict(extended=("pinky",), thumb="out"),
     "pulgar_abajo": dict(thumb="out", angle=THUMB_DOWN_ANGLE),
+    "pulgar_arriba": dict(thumb="out", angle=math.radians(51)),
+    "señalar": dict(extended=("index",)),
+    "paz": dict(extended=("index", "middle")),
 }
 
 
@@ -96,7 +99,7 @@ def test_each_hand_shape_is_recognized():
 
 def test_hand_shapes_work_when_rotated():
     for expected, kwargs in CASES.items():
-        if expected == "pulgar_abajo":
+        if expected in ("pulgar_abajo", "pulgar_arriba"):
             continue  # depende de la orientación a propósito
         for deg in (-30, 25):
             hand = make_hand(**dict(kwargs, angle=math.radians(deg)))
@@ -133,16 +136,30 @@ BODY = {0: (320, 100),                       # nariz
         23: (360, 400), 24: (280, 400)}      # caderas
 
 
-def body_results(**moved):
-    """Cuerpo en reposo con algunos puntos movidos (p. ej. body_results(w15=(330, 280)))."""
+def body_results(scale=1.0, hands=(), **moved):
+    """Cuerpo en reposo con algunos puntos movidos (p. ej. body_results(w15=(330, 280))).
+
+    `scale` encoge la persona hacia el centro de la imagen (0.5 = el doble de
+    lejos). `hands`: muñecas en px (del cuerpo sin escalar) donde poner una mano
+    con los dedos hacia arriba, como la que daría MediaPipe Hands."""
     pts = dict(BODY)
     for key, xy in moved.items():
         pts[int(key[1:])] = xy
     h, w = IMAGE_SHAPE
-    lm = [SimpleNamespace(x=pts.get(i, (0, 0))[0] / w, y=pts.get(i, (0, 0))[1] / h)
+    sc = lambda p: (w / 2 + (p[0] - w / 2) * scale, h / 2 + (p[1] - h / 2) * scale)
+    lm = [SimpleNamespace(x=sc(pts.get(i, (0, 0)))[0] / w, y=sc(pts.get(i, (0, 0)))[1] / h)
           for i in range(33)]
+    hand_lms = []
+    for wrist in hands:
+        # Mano abierta con los dedos hacia arriba, del tamaño que toca a esa distancia
+        cx, cy = sc(wrist)
+        hand = [(cx + (x - WRIST[0]) * 0.6 * scale, cy + (y - WRIST[1]) * 0.6 * scale)
+                for x, y in make_hand(extended=ALL)]
+        hand_lms.append(SimpleNamespace(landmark=[SimpleNamespace(x=x / w, y=y / h)
+                                                  for x, y in hand]))
     return SimpleNamespace(pose_landmarks=SimpleNamespace(landmark=lm), face_landmarks=None,
-                           left_hand_landmarks=None, right_hand_landmarks=None)
+                           left_hand_landmarks=hand_lms[0] if hand_lms else None,
+                           right_hand_landmarks=hand_lms[1] if len(hand_lms) > 1 else None)
 
 
 def test_resting_body_has_no_gesture():
@@ -166,3 +183,58 @@ def test_distance_helpers():
     assert g.calculate_distance((0, 0), (3, 4)) == 5.0
     assert g.calculate_distance(None, (3, 4)) == float("inf")
     assert g.get_landmark_coords(None, 0, IMAGE_SHAPE) is None
+
+
+def test_body_gestures_work_with_a_person_far_away():
+    # Con la cámara del robot la persona sale pequeña: los umbrales escalan con
+    # el ancho de hombros, así que los gestos se reconocen igual
+    for scale in (1.0, 0.5, 0.35):
+        assert winner(body_results(scale), fresh_gestures()) == "Ninguno", scale
+        crossed = body_results(scale, w15=(300, 280), w16=(340, 280))
+        assert winner(crossed, fresh_gestures()) == "cruzar_brazos", scale
+        hips = body_results(scale, w15=(370, 390), w16=(270, 390))
+        assert winner(hips, fresh_gestures()) == "manos_en_caderas", scale
+        open_arms = body_results(scale, w15=(540, 220), w16=(100, 220))
+        assert winner(open_arms, fresh_gestures()) == "brazos_abiertos", scale
+
+
+def test_hands_on_hips_far_away_is_not_touching_the_head():
+    # El caso de la cámara del robot: persona pequeña y manos en las caderas.
+    # Antes "tocarse_cabeza" (muñeca a < 120 px de la nariz) ganaba
+    results = body_results(0.35, hands=[(370, 390), (270, 390)], w15=(370, 390), w16=(270, 390))
+    assert not g.TouchHeadGesture().check(results, IMAGE_SHAPE)
+    assert winner(results, fresh_gestures()) == "manos_en_caderas"
+
+
+def test_touch_head_needs_the_hand_on_the_head():
+    for scale in (1.0, 0.4):
+        on_head = body_results(scale, hands=[(330, 60)], w15=(330, 60))
+        assert g.TouchHeadGesture().check(on_head, IMAGE_SHAPE), scale
+        on_chest = body_results(scale, hands=[(330, 260)], w15=(330, 260))
+        assert not g.TouchHeadGesture().check(on_chest, IMAGE_SHAPE), scale
+
+
+def test_hidden_landmarks_are_ignored():
+    # Caderas tapadas (visibility baja): no hay manos en las caderas
+    results = body_results(w15=(370, 390), w16=(270, 390))
+    for i in (23, 24):
+        results.pose_landmarks.landmark[i].visibility = 0.1
+    assert not g.HandsOnHipsGesture().check(results, IMAGE_SHAPE)
+
+
+def test_mediapipe_hand_landmarks_without_visibility_are_used():
+    # MediaPipe no rellena `visibility` en las manos ni en la cara (vale 0): no
+    # tiene que descartarlas como si estuvieran tapadas
+    import pytest
+    landmark_pb2 = pytest.importorskip("mediapipe.framework.formats.landmark_pb2")
+    h, w = IMAGE_SHAPE
+    hand = landmark_pb2.NormalizedLandmarkList()
+    for x, y in make_hand(extended=("index",)):
+        hand.landmark.add(x=x / w, y=y / h)
+    results = SimpleNamespace(left_hand_landmarks=None, right_hand_landmarks=hand,
+                              pose_landmarks=None, face_landmarks=None)
+    assert winner(results, fresh_gestures()) == "señalar"
+    # En el cuerpo sí cuenta: un punto con visibility baja se ignora
+    pose = landmark_pb2.NormalizedLandmarkList()
+    pose.landmark.add(x=0.5, y=0.5, visibility=0.1)
+    assert g.get_landmark_coords(pose, 0, IMAGE_SHAPE) is None

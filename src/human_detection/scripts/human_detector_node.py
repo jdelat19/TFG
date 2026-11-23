@@ -43,12 +43,27 @@ from std_msgs.msg import String
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "src"))
 from gesture_detector import GestureDetector
 from face_id import UNKNOWN, FaceEmbedder, FaceRecognizer, crop
+from emotions import robot_emotion
+
+ACTION_TEXT = {"greet": "saludar", "console": "consolar", "hide": "esconderse",
+               "beside": "ponerse al lado", "curious": "curiosear", "follow": "seguir",
+               "play": "jugar", "sniff": "husmear", "idle": "sentarse", "stop": "parado",
+               "approach": "acercarse", "comfort": "acompanar", "retreat": "retroceder",
+               "spin": "dar una vuelta"}
+# Fases de esconderse (turtlebot_behaviors.py)
+PHASE_TEXT = {"backoff": "retrocede", "look": "busca con la vista", "search": "busca mesa",
+              "acquire": "fija la mesa", "goto_pre": "va a la mesa", "align": "se alinea",
+              "enter": "entra", "check": "comprueba", "correct": "corrige",
+              "hidden": "escondido", "flee": "huye"}
 
 
 class HumanDetectorNode:
     def __init__(self):
         rospy.init_node("human_detector", anonymous=True)
-        self.pub = rospy.Publisher("/human_state", String, queue_size=10)
+        # ~state_topic: otro topic para ver la cámara sin que mande en el robot
+        # (p. ej. con el panel de emociones de la IA, que publica en /human_state)
+        self.pub = rospy.Publisher(rospy.get_param("~state_topic", "/human_state"), String,
+                                   queue_size=10)
 
         self.mode = int(rospy.get_param("~mode", 1))
         # "hsemotion" (más preciso) o "fer"; si el elegido no está disponible se usa el otro
@@ -93,6 +108,9 @@ class HumanDetectorNode:
         self.person = None
 
         rospy.Subscriber("/voice_emotion", String, self.voice_callback)
+        # Emoción del robot (turtlebot_emotion_node.py), para dibujarla en la imagen
+        self.robot, self.robot_time = {}, -1e9
+        rospy.Subscriber("/turtlebot_emotion/state", String, self.robot_callback, queue_size=1)
         self.last_voice = {
             "voice_emotion": "neutral",
             "text": "",
@@ -127,6 +145,36 @@ class HumanDetectorNode:
             return self.cap.read()
         frame, self.last_image = self.last_image, None
         return frame is not None, frame
+
+    def robot_callback(self, msg):
+        try:
+            self.robot, self.robot_time = json.loads(msg.data), rospy.get_time()
+        except ValueError:
+            pass
+
+    def draw_robot(self, frame):
+        """Emoción del robot abajo a la izquierda. Solo si turtlebot_emotion_node.py
+        está en marcha (no con el avatar)."""
+        if rospy.get_time() - self.robot_time > 2.0:
+            return
+        behavior = self.robot.get("behavior")
+        feeling = robot_emotion(behavior)
+        if feeling is None:
+            return
+        h, w = frame.shape[:2]
+        action = ACTION_TEXT.get(behavior, behavior)
+        phase = self.robot.get("phase")
+        phase = PHASE_TEXT.get(phase, phase)
+        lines = [f"Robot: {feeling.upper()}",
+                 f"hace: {action}" + (f" ({phase})" if phase else "")]
+        if self.robot.get("emotion"):
+            lines.append(f"reacciona a: {self.robot['emotion']}")
+        y0 = h - 20 - 30 * (len(lines) - 1)
+        cv2.rectangle(frame, (0, y0 - 32), (min(w, 420), h), (0, 0, 0), -1)
+        for i, line in enumerate(lines):
+            cv2.putText(frame, line, (10, y0 + 30 * i), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.9 if i == 0 else 0.7, (0, 220, 255) if i == 0 else (255, 255, 255),
+                        2 if i == 0 else 1)
 
     def voice_callback(self, msg):
         try:
@@ -192,6 +240,7 @@ class HumanDetectorNode:
             msg.data = json.dumps(payload, ensure_ascii=False)
             self.pub.publish(msg)
 
+            self.draw_robot(processed_frame)
             cv2.imshow("ROS Human Node", processed_frame)
             if cv2.waitKey(1) & 0xFF == 27:
                 break

@@ -98,6 +98,8 @@ class TurtlebotBehaviors:
         # Si el /scan cubre menos de este ángulo (p. ej. el de la cámara de
         # profundidad, ~60º), antes de buscar mesa da una vuelta acumulando puntos
         self.sweep_fov = math.radians(rospy.get_param("~sweep_below_fov_deg", 300.0))
+        # 0.35 rad/s (vuelta en ~18 s): más rápido el giroscopio acumula más error
+        # y al mirar la mesa no se vuelven a encontrar sus patas
         self.sweep_speed = rospy.get_param("~sweep_speed", 0.35)
         # En la vuelta solo cuentan los puntos a menos de este ángulo del eje del sensor
         self.sweep_center = rospy.get_param("~sweep_center", 0.15)
@@ -299,13 +301,16 @@ class TurtlebotBehaviors:
             math.hypot(lx - bx, ly - by) < 0.15 for bx, by in bad
             for lx, ly in self.legs_in_odom(t, s["pose"]))]
         # La más grande primero (en la que mejor cabe); de una misma mesa, el lado
-        # más largo (más holgura al entrar); a igualdad, la más cercana
+        # con el camino más corto: hasta su punto de entrada (pegado a la mesa) y
+        # de ahí al sitio donde se esconde
         def key(t):
             pts = [(t[k]["x"], t[k]["y"]) for k in "abc"]
-            _, _, side, depth = self.table_geometry(*pts)
+            (mx, my), (nx, ny), side, depth = self.table_geometry(*pts)
             if t.get("two_leg"):
                 depth = side / 2   # el tablero va de lado a lado; fondo supuesto
-            return (-round(side * depth / 0.05), -round(side, 1), t["dist"])
+            d = self.pre_distance
+            path = math.hypot(mx - d * nx, my - d * ny) + d   # en el marco del scan (robot)
+            return (-round(side * depth / 0.05), path)
         return sorted(ok, key=key)
 
     def entry_is_free(self, table, scan):
@@ -371,11 +376,10 @@ class TurtlebotBehaviors:
         self.set_table(a, b, c)
         self.st["side0"] = self.st["side"]
         self.st["anchor"] = self.st["table"]
-        mx, my = self.st["table"]
-        px, py = self.st["pre"]
+        ix, iy = self.st["inside"]
         kind = ("de 2 patas, " if self.st["two_leg"] else "") + \
             f"de {self.st['side']:.2f} x {self.st['depth']:.2f} m"
-        rospy.loginfo(f"[hide] Mesa {kind}, lado con centro en ({mx:.2f}, {my:.2f}); entro desde ({px:.2f}, {py:.2f})")
+        rospy.loginfo(f"[hide] Mesa {kind}: me esconderé en ({ix:.2f}, {iy:.2f})")
 
     def track_table(self, gate=None):
         """Corrige la mesa con las dos patas del lado de entrada si se ven ahora.
@@ -432,6 +436,97 @@ class TurtlebotBehaviors:
         return ((not c_visible
                  or su._fourth_leg_possible(s["xs"], s["ys"], c[0], c[1], legs, tol=0.15))
                 and su._inside_is_empty(s["xs"], s["ys"], legs[0], legs[1], c_leg))
+
+    def legs_bisector(self):
+        """(ángulo hacia el punto medio entre las dos patas vistas desde aquí,
+        mitad del ángulo que hay entre ellas), en el marco del robot."""
+        a, b, _ = self.st["legs"]
+        ra, rb = (su.odom_to_robot(p[0], p[1], self.pose) for p in (a, b))
+        ang_a, ang_b = math.atan2(ra[1], ra[0]), math.atan2(rb[1], rb[0])
+        diff = su.normalize_angle(ang_b - ang_a)
+        return su.normalize_angle(ang_a + diff / 2), abs(diff) / 2
+
+    def legs_fit_in_view(self, margin=0.1, max_range=2.5):
+        """True si, mirando al punto medio entre las dos patas desde aquí, las dos
+        caben en el campo de visión del sensor y no están tan lejos que salgan
+        con pocos puntos (ni tan cerca que caigan en su zona ciega)."""
+        a, b, _ = self.st["legs"]
+        ra, rb = (su.odom_to_robot(p[0], p[1], self.pose) for p in (a, b))
+        _, half = self.legs_bisector()
+        far = max(math.hypot(*ra), math.hypot(*rb))
+        near = min(math.hypot(*ra), math.hypot(*rb))
+        return (half < self.scan_fov / 2 - margin and far < max_range
+                and near > self.blind_front + 0.1)
+
+    def legs_in_range(self, max_range=2.5):
+        """Las dos patas a una distancia a la que la cámara las ve bien."""
+        a, b, _ = self.st["legs"]
+        dists = [math.hypot(*su.odom_to_robot(p[0], p[1], self.pose)) for p in (a, b)]
+        return min(dists) > self.blind_front + 0.1 and max(dists) < max_range
+
+    def see_leg(self, expected, gate):
+        """Pata vista ahora más cercana a `expected` (odom), a menos de `gate`.
+        Devuelve su posición en odom o None."""
+        s = self.scan
+        legs = su.find_legs(s["clusters"], max_width=self.leg_max_width)
+        ex, ey = su.odom_to_robot(expected[0], expected[1], s["pose"])
+        best = min(legs, key=lambda l: math.hypot(l["x"] - ex, l["y"] - ey), default=None)
+        if best is None or math.hypot(best["x"] - ex, best["y"] - ey) > gate:
+            return None
+        return su.robot_to_odom(best["x"], best["y"], s["pose"])
+
+    def acquire_one_by_one(self, elapsed, timeout=20.0):
+        """Localiza las dos patas del lado de entrada mirando cada una por
+        separado (el giro entre una y otra lo mide el giroscopio). Si no lo
+        consigue, va al punto de entrada lejano y lo intenta desde allí."""
+        seen = self.st["acq_seen"]
+        a, b, c = self.st["legs"]
+        if len(seen) < 2:
+            target = (a, b)[len(seen)]
+            rx, ry = su.odom_to_robot(target[0], target[1], self.pose)
+            cmd, facing = self.face_angle(math.atan2(ry, rx), tol=0.1, w_max=self.hide_turn)
+            if facing:
+                leg = self.see_leg(target, self.acquire_gate)
+                if leg is not None:
+                    seen.append(leg)
+                    return make_twist()
+            if elapsed < timeout:
+                return cmd
+            problem = "no encuentro las patas una a una"
+        else:
+            a2, b2 = seen
+            spacing = math.hypot(b2[0] - a2[0], b2[1] - a2[1])
+            if abs(spacing - self.st["side0"]) < 0.15:
+                mx, my = self.st["table"]
+                self.set_table(a2, b2, su.move_with_segment(c, a, b, a2, b2))
+                mx2, my2 = self.st["anchor"] = self.st["table"]
+                self.st.pop("acq_seen")
+                self.st["tracked"] = True
+                rospy.loginfo(f"[hide] Mesa localizada de nuevo, pata a pata (corrección "
+                              f"{math.hypot(mx2 - mx, my2 - my):.2f} m)")
+                self.close_entry()
+                self.log_entry()
+                self.set_phase("goto_pre")
+                return make_twist()
+            problem = f"las patas vistas están a {spacing:.2f} m, no a {self.st['side0']:.2f}"
+        rospy.logwarn(f"[hide] {problem}: voy al punto de entrada y la miro desde allí")
+        self.st.pop("acq_seen")
+        self.st["acquire_at_pre"] = True
+        self.set_phase("goto_pre")
+        return make_twist()
+
+    def log_entry(self):
+        px, py = self.st["pre"]
+        ix, iy = self.st["inside"]
+        rospy.loginfo(f"[hide] Voy a ({px:.2f}, {py:.2f}), a {self.pre_distance:.2f} m de la "
+                      f"mesa, y entro hasta ({ix:.2f}, {iy:.2f})")
+
+    def close_entry(self):
+        """Ya con la mesa confirmada: punto de entrada pegado a ella, así el
+        tramo final (por odometría, sin ver las patas) es corto."""
+        self.st["entry_distance"] = self.pre_distance
+        self.set_table(*self.st["legs"])
+        self.st.pop("route", None)
 
     def plan_route(self):
         """Ruta fija hasta el punto de entrada, rodeando la propia mesa.
@@ -571,17 +666,49 @@ class TurtlebotBehaviors:
         if phase == "acquire":
             # La mesa se vio durante la vuelta, con el error de odometría del giro:
             # se mira hacia ella y se vuelven a localizar las patas en directo
+            at_pre = self.st.get("acquire_at_pre", False)
+            if self.st.get("acq_seen") is not None:
+                return self.acquire_one_by_one(elapsed)
+            if not at_pre and not self.legs_fit_in_view() and self.legs_in_range():
+                # Mesa ancha y cerca: las dos patas no caben a la vez en la cámara,
+                # pero girando sobre sí mismo las ve una a una sin dar un rodeo
+                rospy.loginfo("[hide] Las dos patas no caben a la vez en la cámara: "
+                              "las miro una a una")
+                self.st["acq_seen"] = []
+                self.st["phase_start"] = rospy.get_time()
+                return make_twist()
+            if not at_pre and not self.legs_fit_in_view():
+                # Desde aquí las dos patas no caben a la vez en la cámara (mesa
+                # ancha y cerca) o están demasiado lejos: se confirma la mesa
+                # desde el punto de entrada, que está pensado para verlas
+                self.st["acquire_at_pre"] = True
+                rospy.loginfo("[hide] Desde aquí no veo bien las dos patas: voy al punto "
+                              "de entrada y la confirmo allí")
+                self.set_phase("goto_pre")
+                return make_twist()
             mx, my = self.st["table"]
-            rx, ry = su.odom_to_robot(mx, my, self.pose)
-            cmd, facing = self.face_angle(math.atan2(ry, rx), tol=0.1, w_max=self.hide_turn)
+            cmd, facing = self.face_angle(self.legs_bisector()[0], tol=0.1, w_max=self.hide_turn)
             if facing and self.track_table(gate=self.acquire_gate) and self.confirm_table():
                 mx2, my2 = self.st["anchor"] = self.st["table"]
                 rospy.loginfo(f"[hide] Mesa localizada de nuevo (corrección "
                               f"{math.hypot(mx2 - mx, my2 - my):.2f} m)")
+                self.st["acquire_at_pre"] = False
+                # Ruta recalculada con la mesa corregida, hasta un punto de
+                # entrada pegado a ella
+                self.close_entry()
+                self.log_entry()
                 self.set_phase("goto_pre")
-            elif elapsed > 8.0:
-                # Si mirándola de frente no aparecen las dos patas, era una mesa
-                # falsa (patas de sillas distintas que encajaban por casualidad)
+            elif elapsed > 12.0 and not at_pre:
+                # No la ve desde aquí: se acerca al punto de entrada y lo intenta allí
+                self.st["acquire_at_pre"] = True
+                rospy.logwarn("[hide] No veo las dos patas desde aquí, voy al punto de "
+                              "entrada y la miro desde allí")
+                self.set_phase("goto_pre")
+                return make_twist()
+            elif elapsed > 12.0:
+                # Si ni de cerca, mirándola de frente, aparecen las dos patas, era una
+                # mesa falsa (patas de sillas distintas que encajaban por casualidad)
+                self.st["acquire_at_pre"] = False
                 self.give_up_table("No vuelvo a ver la mesa al mirarla", back_out=False,
                                    retry_view=self.st.get("chosen_from"))
                 return make_twist()
@@ -607,7 +734,9 @@ class TurtlebotBehaviors:
             if reached and not last:
                 route.pop(0)
                 return make_twist()
-            if reached:
+            if reached and self.st.get("acquire_at_pre"):
+                self.set_phase("acquire")   # confirmar la mesa ya desde cerca
+            elif reached:
                 self.set_phase("align")
             elif elapsed > 60.0:
                 self.give_up_table("No consigo llegar a la mesa", back_out=False)

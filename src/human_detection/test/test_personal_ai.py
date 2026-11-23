@@ -180,3 +180,57 @@ def test_virtual_face_matches_the_mood(emotion):
         assert sum(probs.values()) == pytest.approx(1.0)
     if emotion != "enojo":
         assert ai.valence(mood_probabilities(emotion, -0.9)) < ai.valence(mood_probabilities(emotion, 0.9))
+
+
+def test_angry_prefers_hiding_more_than_other_emotions():
+    # Sin experiencia, con enojo esconderse gana con margen (sesgo fijo), y el
+    # sesgo no se mete en lo aprendido (learned_table)
+    model = ai.LinUCB(rng=np.random.default_rng(0))
+    counts = {"enojo": 0, "disgusto": 0}
+    for _ in range(200):
+        for e in counts:
+            x = ai.features(onehot(e))
+            counts[e] += model.select(x, alpha=1.0) == "hide"
+    assert counts["enojo"] == 200
+    scores = model.scores(ai.features(onehot("enojo")))
+    margin = scores["hide"][2] + model.bias("hide", ai.features(onehot("enojo"))) \
+        - max(s[2] for a, s in scores.items() if a != "hide")
+    assert margin >= ai.ANGRY_HIDE_BIAS - 1e-9
+    table, _ = ai.Profile("x", model).learned_table()
+    assert abs(table["enojo"]["hide"] - model.prior) < 1e-6
+
+
+def test_angry_bias_gives_way_when_hiding_annoys():
+    # Si esconderse le sienta mal cada vez, deja de elegirlo aunque esté enojado
+    model = ai.LinUCB(rng=np.random.default_rng(0))
+    x = ai.features(onehot("enojo"))
+    for _ in range(15):
+        model.update(x, "hide", -0.5)
+    assert model.best(x) != "hide"
+
+
+def test_waits_still_while_observing(tmp_path):
+    # Mientras observa no arranca la acción de la tabla fija (luego cambiaría)
+    manager = ai.EpisodeManager(profiles_dir=str(tmp_path), observe=2)
+    feed(manager, 0, 1.5, "ana", lambda t: onehot("enojo"))
+    action, info = manager.step(1.5)
+    assert info["phase"] == "wait" and action == "idle"
+    assert manager.step(1.5)[0] == "idle"
+
+
+def test_hiding_lasts_until_the_robot_is_under_the_table(tmp_path):
+    manager = ai.EpisodeManager(profiles_dir=str(tmp_path), observe=2, measure=3, settle=10)
+    feed(manager, 0, 2.5, "ana", lambda t: onehot("enojo"))
+    action, _ = manager.step(2.5)
+    assert action == "hide"
+    # A los 50 s todavía va hacia la mesa: no se corta
+    feed(manager, 2.5, 55, "ana", lambda t: onehot("enojo"))
+    manager.robot_phase(55, "hide", "enter")
+    assert manager.step(55) == ("hide", manager.step(55)[1])
+    # Ya escondido: acaba `settle` s después
+    manager.robot_phase(60, "hide", "hidden")
+    feed(manager, 55, 70.1, "ana", lambda t: onehot("neutral"))
+    assert manager.step(69)[0] == "hide"
+    manager.step(70.1)
+    ep = manager.last_episode
+    assert ep["action"] == "hide" and ep["learned"] and ep["reward"] > 0

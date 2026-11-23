@@ -104,3 +104,43 @@ def test_table_geometry():
     assert (mx, my) == (1, 0) and (nx, ny) == pytest.approx((1, 0))
     assert side == pytest.approx(0.8) and depth == pytest.approx(0.6)
 
+
+
+def test_wide_close_table_is_confirmed_from_the_entry_point():
+    # Mesa de 1.48 m a 0.75 m con la cámara de profundidad (63º): las dos patas
+    # no caben a la vez en la imagen; desde el punto de entrada sí
+    robot = FakeRobot()
+    robot.scan_fov, robot.blind_front = math.radians(63), 0.45
+    robot.sweep_fov, robot.pre_distance = math.radians(300), 0.35
+    robot.st = {"legs": [(0.75, 0.74), (0.75, -0.74), (1.5, 0.74)], "table": (0.75, 0.0)}
+    assert not robot.legs_fit_in_view()
+    robot.pose = (0.75 - robot.entry_distance(1.48), 0.0, 0.0)
+    assert robot.legs_fit_in_view()
+    # Muy lejos (pocos puntos en las patas finas) tampoco se intenta desde ahí
+    robot.pose = (-2.5, 0.0, 0.0)
+    assert not robot.legs_fit_in_view()
+
+
+def test_legs_fit_when_looking_between_them():
+    # Caso real (18:33): mesa de 1.69 m vista de lado desde 1.7 m. Respecto al
+    # centro del lado no cabía, pero mirando al punto medio entre las patas sí
+    robot = FakeRobot()
+    robot.scan_fov, robot.blind_front = math.radians(63), 0.45
+    robot.pose = (-0.37, -0.01, 0.0)
+    a, b = (-0.13, 2.35), (-1.17, 1.03)
+    robot.st = {"legs": [a, b, (-0.13, 2.37)], "table": (-0.65, 1.69)}
+    assert robot.legs_fit_in_view()
+    target, half = robot.legs_bisector()
+    assert half < robot.scan_fov / 2
+
+
+def test_entry_point_is_close_once_the_table_is_confirmed():
+    robot = FakeRobot()
+    robot.scan_fov, robot.blind_front = math.radians(63), 0.45
+    robot.sweep_fov, robot.pre_distance = math.radians(300), 0.35
+    robot.st = {}
+    robot.set_table((2.0, 0.6), (2.0, -0.6), (2.6, 0.6))
+    far = math.hypot(robot.st["pre"][0] - 2.0, robot.st["pre"][1])
+    robot.close_entry()
+    near = math.hypot(robot.st["pre"][0] - 2.0, robot.st["pre"][1])
+    assert far > 1.0 and abs(near - 0.35) < 1e-6
